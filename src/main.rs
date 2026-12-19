@@ -10,6 +10,7 @@ use windows_sys::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY};
 #[ignore]
 fn render_examples() {
     unsafe {
+        RING.store(false, Relaxed);
         // Use invented numbers in preview files. No account data in the public assets.
         let u = Usage {
             pct: 68,
@@ -26,6 +27,16 @@ fn render_examples() {
             LIGHT.store(light, Relaxed);
             for pct in [100, 85, 68, 50, 27, 10, 1, 0] {
                 DATA.lock().unwrap().as_mut().unwrap().pct = pct;
+                RING.store(true, Relaxed);
+                let ring = smooth::pixels(dc, 108, 108, 192, false);
+                assert_eq!(ring[0], 0);
+                assert_eq!(ring[54] >> 24, 0);
+                assert_eq!(ring[54*108+54] >> 24 > 0, true);
+                assert_eq!(ring[8*108+54] >> 24 == 255, pct > 0);
+                assert_eq!(ring[54*108+99] >> 24 == 255, pct >= 25);
+                let bytes:Vec<u8> = ring.iter().flat_map(|p| p.to_le_bytes()).collect();
+                std::fs::write(format!("ring-{light}-{pct}.bgra"),bytes).unwrap();
+                RING.store(false, Relaxed);
                 let pix = smooth::pixels(dc, 152, 392, 384, false);
                 assert_eq!(pix[0], 0);
                 let mut raw = Vec::with_capacity(pix.len() * 4);
@@ -422,6 +433,12 @@ impl Canvas {
             display_color(pct)
         };
         if !open {
+            if RING.load(Relaxed) {
+                self.rect(0, 0, 60, 60, 0, 0);
+                self.text(0, DIAMETER / 2 - 12, DIAMETER, if pct == 100 { 13 } else { 15 },
+                    700, 0xff0000, DT_CENTER, if failed { "—" } else { &label });
+                return;
+            }
             // The red channel is the text mask. Green marks the rail and blue the fill.
             self.rect(0, 0, 50, 110, 0, 0);
             self.text(
@@ -729,6 +746,7 @@ fn main() {
 #[ignore]
 fn hover_windows() {
     unsafe {
+        RING.store(false, Relaxed);
         let (bar, tip) = create_pair().unwrap();
         let pos = |h| {
             let r = bounds(h);
@@ -772,6 +790,17 @@ fn hover_windows() {
                 r.right - r.left,
                 (38 * scale * GetDpiForWindow(bar) as i32 + 4800) / 9600
             );
+        }
+        RING.store(true, Relaxed);
+        for scale in [70, 100, 121, 180] {
+            SIZE.store(scale, Relaxed);
+            position(bar, false);
+            let b = bounds(bar);
+            assert_eq!(b.right - b.left, b.bottom - b.top);
+            assert!(smooth::draw(bar, false));
+            reveal(bar,tip);
+            assert!(bounds(tip).right < b.left);
+            hide_tip(bar);
         }
         SIZE.store(100, Relaxed);
         DestroyWindow(bar);

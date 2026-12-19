@@ -42,7 +42,13 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
             .as_ref()
             .map_or(pal.dim, |a| display_color(a.pct as i32))
     };
+    let ring = !detail && RING.load(Relaxed);
+    let fraction = if failed { 0.0 } else { state.as_ref().map_or(0.0, |a| a.pct.clamp(0,100) as f32 / 100.0) };
     drop(state);
+    let radius = w as f32 * 0.42;
+    let stroke = w as f32 * 0.043;
+    let sweep = std::f32::consts::TAU * fraction;
+    let (sin, cos) = sweep.sin_cos();
     let light = LIGHT.load(Relaxed);
     let halo = if light { 0xffffff } else { 0x080d18 };
     let track = if light { 0x94a3b8 } else { 0x66758b };
@@ -82,7 +88,22 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
                         continue;
                     }
                     // No opaque panel. The glyph has a narrow contrast keyline.
-                    let (rgb, a) = if p & 255 != 0 {
+                    let (rgb, a) = if ring && p == 0 && d as f32 > 4.0 * (radius - stroke - step as f32).powi(2) {
+                        let x = dx as f32 * 0.5;
+                        let y = dy as f32 * 0.5;
+                        let dist = ((d as f32).sqrt() * 0.5 - radius).abs();
+                        if dist > stroke + step as f32 { continue; }
+                        if dist > stroke {
+                            (halo, 130)
+                        } else {
+                            // Clockwise from noon, with circular end caps.
+                            let cap = |x:f32,y:f32| x*x + y*y <= stroke*stroke;
+                            let filled = fraction > 0.0 && (fraction >= 1.0
+                                || x.atan2(-y).rem_euclid(std::f32::consts::TAU) <= sweep
+                                || cap(x,y+radius) || cap(x-radius*sin,y+radius*cos));
+                            if filled { (accent,255) } else { (track,155) }
+                        }
+                    } else if p & 255 != 0 {
                         let shine = (((h - v) * 17) / h) as u32;
                         let ch = |s: u32| (((accent >> s) & 255) + shine).min(255) << s;
                         (ch(16) | ch(8) | ch(0), 255)
@@ -104,8 +125,8 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
                                 && src[(yy * w + xx) as usize] != 0
                         });
                         if edge {
-                            (halo, if v < c.px(24) { 189 } else { 56 })
-                        } else if (u - w / 2).abs() < c.px(9) {
+                            (halo, if ring || v < c.px(24) { 189 } else { 56 })
+                        } else if ring || (u - w / 2).abs() < c.px(9) {
                             (0, 1)
                         } else {
                             continue;

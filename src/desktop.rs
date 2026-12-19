@@ -10,6 +10,8 @@ use windows_sys::Win32::{
 pub const TRAY: u32 = WM_APP + 1;
 pub static TASKBAR: AtomicU32 = AtomicU32::new(0);
 pub static SIZE: AtomicI32 = AtomicI32::new(100);
+pub static RING: AtomicBool = AtomicBool::new(true);
+pub const DIAMETER: i32 = 54;
 static LEFT: AtomicBool = AtomicBool::new(false);
 static LOCK: AtomicBool = AtomicBool::new(false);
 static Y: AtomicI32 = AtomicI32::new(500);
@@ -26,6 +28,7 @@ pub fn status(ok: bool) {
     );
 }
 pub fn load() {
+    RING.store(std::fs::read_to_string(path().join("shape")).ok().as_deref() != Some("bar"), Relaxed);
     if let Ok(s) = std::fs::read_to_string(path().join("position")) {
         let v: Vec<i32> = s
             .split_whitespace()
@@ -71,15 +74,18 @@ pub unsafe fn position(h: HWND, tip: bool) {
     let scale = |n: i32| (n * dpi * SIZE.load(Relaxed) + 4800) / 9600;
     let (width, height) = if tip {
         (px(TIP_WIDTH), px(tip_height()))
+    } else if RING.load(Relaxed) {
+        (scale(DIAMETER), scale(DIAMETER))
     } else {
         (scale(38), scale(98))
     };
     let (x, center) = if tip {
         let mut bar = bounds(GetWindow(h, GW_OWNER));
         if slider::active() {
-            bar.right = bar.left + px(69);
+            let extent = px(if RING.load(Relaxed) { 98 } else { 69 });
+            bar.right = bar.left + extent;
             if !left {
-                bar.left = a.right - px(69);
+                bar.left = a.right - extent;
             }
         }
         (
@@ -266,7 +272,10 @@ pub unsafe fn menu(h: HWND) {
     AppendMenuW(m, MF_STRING, 1, w!("立即刷新"));
     AppendMenuW(m, MF_STRING, 2, w!("打开官方用量页"));
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    AppendMenuW(m, MF_STRING, 8, w!("悬浮条大小…"));
+    let ring = RING.load(Relaxed);
+    AppendMenuW(m, flag(ring), 9, w!("空心圆环"));
+    AppendMenuW(m, flag(!ring), 10, w!("竖向进度条"));
+    AppendMenuW(m, MF_STRING, 8, w!("悬浮窗大小…"));
     AppendMenuW(m, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
     AppendMenuW(m, MF_STRING, 5, w!("回到右侧中间"));
     AppendMenuW(m, flag(startup(false)), 6, w!("开机自启"));
@@ -278,7 +287,7 @@ pub unsafe fn menu(h: HWND) {
         if IsWindowVisible(h) != 0 {
             w!("隐藏到托盘")
         } else {
-            w!("显示悬浮条")
+            w!("显示悬浮窗")
         },
     );
     AppendMenuW(m, MF_STRING, 3, w!("退出 Quota Edge"));
@@ -310,6 +319,13 @@ pub unsafe fn menu(h: HWND) {
         }
         7 => toggle(h),
         8 => slider::show(h),
+        9 | 10 => {
+            RING.store(id == 9, Relaxed);
+            position(h, false);
+            ShowWindow(h, SW_SHOWNOACTIVATE);
+            let _ = std::fs::create_dir_all(path());
+            let _ = std::fs::write(path().join("shape"), if id == 9 { "ring" } else { "bar" });
+        }
         _ => {}
     }
 }
