@@ -1,0 +1,7 @@
+/target/
+*.exe
+*.bmp
+*.rgba
+*.backup
+*.log
+*.pdb

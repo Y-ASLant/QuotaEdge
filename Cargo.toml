@@ -1,0 +1,15 @@
+[package]
+name="quota-edge"
+version="1.1.0"
+license="MIT"
+repository="https://github.com/zaixsen/QuotaEdge"
+description="A compact Windows edge meter for Codex weekly usage"
+edition="2021"
+
+[dependencies]
+serde_json="1"
+windows-sys={version="0.61", features=["Win32_Foundation","Win32_System_Registry","Win32_Security","Win32_Graphics_Gdi","Win32_UI_WindowsAndMessaging","Win32_UI_HiDpi","Win32_System_LibraryLoader","Win32_System_Time","Win32_UI_Shell","Win32_UI_Input_KeyboardAndMouse"]}
+[profile.release]
+opt-level="s"
+strip=true
+panic="abort"
