@@ -289,6 +289,7 @@ unsafe fn startup(toggle: bool) -> bool {
     enabled
 }
 pub unsafe fn toggle(h: HWND) {
+    overview::close();
     hide_tip(h);
     if IsWindowVisible(h) != 0 {
         ShowWindow(h, SW_HIDE);
@@ -327,7 +328,10 @@ unsafe fn build_menu(visible: bool) -> (HMENU, Vec<String>) {
     AppendMenuW(position, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
     AppendMenuW(position, MF_STRING, 5, w!("移到右侧中间"));
 
-    let alerts = group(w!("重置提醒"));
+    let alerts = group(w!("用量与提醒"));
+    AppendMenuW(alerts, MF_STRING, 30, w!("用量分析…"));
+    AppendMenuW(alerts, flag(intel::alerts()), 31, w!("智能提醒"));
+    AppendMenuW(alerts, MF_SEPARATOR, 0, null());
     let tracking = watch::enabled();
     AppendMenuW(alerts, flag(tracking), 27, w!("跟踪重置公告"));
     AppendMenuW(
@@ -342,6 +346,9 @@ unsafe fn build_menu(visible: bool) -> (HMENU, Vec<String>) {
     );
     AppendMenuW(alerts, MF_STRING, 29, w!("预览弹窗"));
 
+    AppendMenuW(alerts, MF_SEPARATOR, 0, null());
+    AppendMenuW(alerts, flag(intel::history()), 32, w!("在本机记录账号用量"));
+    AppendMenuW(alerts, MF_STRING, 33, w!("清除用量记录…"));
     let system = group(w!("启动与更新"));
     AppendMenuW(system, flag(startup(false)), 6, w!("开机自启"));
     AppendMenuW(system, MF_SEPARATOR, 0, null());
@@ -407,6 +414,23 @@ pub unsafe fn menu(h: HWND) {
         27 => watch::toggle(h),
         28 => watch::notice::toggle(),
         29 => watch::notice::preview(h),
+        30 => overview::show(h),
+        31 => intel::toggle(false),
+        32 | 33 => {
+            if id == 33 {
+                if MessageBoxW(h,w!("清除本机所有账号的额度记录和智能提醒历史？这不会删除 Codex 提供的 Token 统计。"),w!("清除用量记录"),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES{return}
+                if !intel::clear() {
+                    MessageBoxW(h, w!("部分记录无法删除。"), w!("用量分析"), MB_OK);
+                    return;
+                }
+            } else {
+                intel::toggle(true)
+            }
+            if let Some(u) = DATA.lock().unwrap().as_mut() {
+                intel::update(u, false)
+            }
+            overview::redraw();
+        }
         20 => update::check(h, true),
         21 => update::toggle(),
         22..=24 => skin::theme(h, id - 22),
@@ -466,7 +490,7 @@ fn grouped_menu() {
             commands(m, &mut ids);
             ids.sort_unstable();
             let mut expected: Vec<u32> = (1..=14)
-                .chain(20..=29)
+                .chain(20..=33)
                 .chain(100..100 + skins.len() as u32)
                 .collect();
             expected.sort_unstable();

@@ -1,21 +1,21 @@
 Unicode True
-VIProductVersion "1.3.0.0"
+VIProductVersion "1.4.0.0"
 VIAddVersionKey "ProductName" "Quota Edge"
-VIAddVersionKey "ProductVersion" "1.3.0"
-VIAddVersionKey "FileVersion" "1.3.0"
+VIAddVersionKey "ProductVersion" "1.4.0"
+VIAddVersionKey "FileVersion" "1.4.0"
 VIAddVersionKey "FileDescription" "Quota Edge for Windows x64"
 VIAddVersionKey "LegalCopyright" "Quota Edge contributors"
 !include "MUI2.nsh"
 !include "x64.nsh"
 Name "Quota Edge"
-OutFile "QuotaEdge-1.3.0-x64-Setup.exe"
+OutFile "QuotaEdge-1.4.0-x64-Setup.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Quota Edge"
 SetCompressor /SOLID lzma
 ShowInstDetails show
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\QuotaEdge"
 !define MUI_FINISHPAGE_RUN "$INSTDIR\quota-edge.exe"
-!define MUI_FINISHPAGE_TEXT "已安装 Quota Edge。请先安装并登录 Codex，程序会自动读取账户的周额度。右键悬浮窗可开启登录时自动启动。"
+!define MUI_FINISHPAGE_TEXT "已安装 Quota Edge。请先安装并登录 Codex，程序会自动读取账户的周额度。双击悬浮窗查看用量分析。本机记录与智能提醒默认开启，可在右键菜单的「用量与提醒」中关闭。"
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
 !insertmacro MUI_UNPAGE_CONFIRM
@@ -43,7 +43,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Quota Edge.lnk" "$INSTDIR\quota-edge.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "Quota Edge"
   WriteRegStr HKCU "${REGKEY}" "Publisher" "zaixsen"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.3.0"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.4.0"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\quota-edge.exe"
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1

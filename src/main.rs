@@ -4,7 +4,9 @@ mod data;
 mod desktop;
 mod dragon;
 mod glints;
+mod intel;
 mod motion;
+mod overview;
 mod skin;
 mod slider;
 mod smooth;
@@ -19,6 +21,8 @@ fn render_examples() {
         RING.store(false, Relaxed);
         // Use invented numbers in preview files. No account data in the public assets.
         let u = Usage {
+            profile: None,
+            report: Default::default(),
             pct: 68,
             reset: now() + 2 * 86400 + 3 * 3600 + 12 * 60,
             credits: "0".into(),
@@ -162,6 +166,8 @@ static FAILED: AtomicBool = AtomicBool::new(false);
 use std::sync::atomic::AtomicPtr;
 static TIP: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const TIP_WIDTH: i32 = 234;
+const RESUME_TIMER: usize = 13;
+const _: () = assert!(RESUME_TIMER != watch::DEADLINE);
 fn tip_height() -> i32 {
     if slider::active() {
         return 40;
@@ -169,7 +175,7 @@ fn tip_height() -> i32 {
     detail_height(DATA.lock().unwrap().as_ref())
 }
 fn detail_height(u: Option<&Usage>) -> i32 {
-    146 + watch::height()
+    174 + watch::height()
         + u.map_or(0, |a| {
             22 * a.short.is_some() as i32
                 + match a.cards.view(now()).next {
@@ -262,6 +268,9 @@ fn color(c: u32) -> u32 {
     c.swap_bytes() >> 8
 }
 fn refresh(h: HWND) {
+    refresh_usage(h, false)
+}
+fn refresh_usage(h: HWND, force_tokens: bool) {
     if BUSY.swap(true, Relaxed) {
         return;
     }
@@ -270,21 +279,38 @@ fn refresh(h: HWND) {
     }
     let handle = h as usize;
     thread::spawn(move || {
-        let value = data::read().or_else(|| {
-            thread::sleep(std::time::Duration::from_secs(2));
-            data::read()
-        });
-        desktop::status(value.is_some());
-        FAILED.store(value.is_none(), Relaxed);
-        let mut recovered = false;
-        if let Some(new) = value {
+        let publish = |mut new: Usage| {
+            desktop::status(true);
+            FAILED.store(false, Relaxed);
+            intel::update(&mut new, true);
             let mut last = DATA.lock().unwrap();
-            recovered = last.as_ref().is_some_and(|old| new.pct > old.pct);
+            let recovered = last
+                .as_ref()
+                .is_some_and(|old| old.profile == new.profile && new.pct > old.pct);
             *last = Some(new);
+            drop(last);
+            unsafe {
+                PostMessageW(handle as HWND, WM_APP, recovered as usize, 0);
+            }
+        };
+        let result = data::read(force_tokens, publish).or_else(|| {
+            thread::sleep(std::time::Duration::from_secs(2));
+            data::read(force_tokens, publish)
+        });
+        let success = result.is_some();
+        if !success {
+            desktop::status(false);
+            intel::interrupted();
+            FAILED.store(true, Relaxed);
+        } else if let Some(tokens) = result.flatten() {
+            // BUSY serializes refreshes until both replies have been processed.
+            if let Some(current) = DATA.lock().unwrap().as_mut() {
+                intel::attach_tokens(current, tokens);
+            }
         }
         BUSY.store(false, Relaxed);
         unsafe {
-            PostMessageW(handle as HWND, WM_APP, recovered as usize, 0);
+            PostMessageW(handle as HWND, WM_APP, 0, 0);
         }
     });
 }
@@ -445,7 +471,22 @@ impl Canvas {
         NEXT_EXPIRY.set(None);
         self.rect(0, 0, TIP_WIDTH, detail_height(u), 22, pal.border);
         self.rect(1, 1, TIP_WIDTH - 2, detail_height(u) - 2, 20, pal.bg);
-        watch::draw(self, &pal, detail_height(u) - watch::height());
+        let ay = detail_height(u) - watch::height() - 28;
+        self.rect(14, ay, 206, 1, 0, pal.line);
+        self.text(14, ay + 2, 78, 12, 600, pal.link, 0, "用量分析 ↗");
+        if let Some(a) = u {
+            self.text(
+                89,
+                ay + 2,
+                131,
+                12,
+                500,
+                pal.ink,
+                DT_RIGHT,
+                &overview::inline(a),
+            );
+        }
+        watch::draw(self, &pal, ay + 28);
         self.rect(14, 16, 7, 7, 7, accent);
         self.text(28, 7, 126, 14, 600, pal.ink, 0, "Codex 周额度");
         self.text(156, 7, 64, 18, 650, accent, DT_RIGHT, &label);
@@ -595,6 +636,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             slider::handle(bar, h, msg, lp)
         }
         WM_MOUSEMOVE if !open => motion(h, tip),
+        WM_LBUTTONDBLCLK if !open => overview::show(bar),
         WM_LBUTTONDOWN if !open => {
             if slider::active() {
                 hide_tip(h);
@@ -605,12 +647,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         WM_CAPTURECHANGED if !open => cancel(h),
         watch::READY => {
             watch::receive(bar);
+            overview::redraw();
             if IsWindowVisible(tip) != 0 && !slider::active() {
                 layout(tip, true);
             }
         }
         WM_TIMER if wp == watch::DEADLINE => {
             watch::deadline(bar);
+            overview::redraw();
             if IsWindowVisible(tip) != 0 && !slider::active() {
                 layout(tip, true);
             }
@@ -656,8 +700,33 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 layout(tip, true);
             }
         }
+        WM_POWERBROADCAST if !open && wp == PBT_APMRESUMEAUTOMATIC as usize => {
+            intel::interrupted();
+            SetTimer(bar, RESUME_TIMER, 3000, None);
+            return 1;
+        }
+        WM_TIMER if wp == RESUME_TIMER => {
+            KillTimer(bar, RESUME_TIMER);
+            if DATA
+                .lock()
+                .unwrap()
+                .as_ref()
+                .is_none_or(|u| now() - u.updated >= 60 || intel::stale(u))
+            {
+                refresh(bar);
+            }
+        }
         WM_TIMER if wp == 1 => refresh(h),
         WM_TIMER | WM_APP => {
+            if msg == WM_APP {
+                let alert = DATA.lock().unwrap().as_mut().and_then(intel::take_alert);
+                if let Some((pending, title, body)) = alert {
+                    if watch::notice::coach(bar, title, body) {
+                        pending.shown()
+                    }
+                }
+            }
+            overview::redraw();
             if msg == WM_APP && wp == 1 {
                 motion::play(bar, 11);
                 dragon::pulse(bar, 2);
@@ -690,11 +759,14 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             let top = r.bottom - (watch::height() * dpi + 48) / 96;
             if watch::enabled() && y >= top {
                 watch::open(y >= r.bottom - 27 * dpi / 96 && x < 100 * dpi / 96);
-            } else if y > top - 34 * dpi / 96 && x > r.right / 2 {
+            } else if y >= top - 28 * dpi / 96 {
+                overview::show(bar)
+            } else if y > top - 62 * dpi / 96 && x > r.right / 2 {
                 usage_page()
             }
         }
         WM_DESTROY if !open => {
+            overview::close();
             tray(h, NIM_DELETE);
             PostQuitMessage(0)
         }
@@ -716,6 +788,7 @@ unsafe fn create_pair() -> Option<(HWND, HWND)> {
     }
     let instance = GetModuleHandleW(null());
     let wc = WNDCLASSW {
+        style: CS_DBLCLKS,
         lpfnWndProc: Some(proc),
         hInstance: instance,
         hCursor: LoadCursorW(null_mut(), IDC_ARROW),
@@ -767,6 +840,7 @@ fn main() {
     unsafe {
         sync_theme();
         load();
+        intel::init();
         let Some((h, _)) = create_pair() else { return };
         TASKBAR.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         tray(h, NIM_ADD);

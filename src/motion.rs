@@ -65,11 +65,9 @@ fn tier() -> u8 {
     match d
         .as_ref()
         .filter(|u| !FAILED.load(Relaxed) && u.reset > now() && now() - u.updated <= 600)
-        .map(|u| u.pct)
     {
-        Some(..=19) => 2,
-        Some(60..) => 0,
-        _ => 1,
+        Some(u) => intel::mood(u),
+        None => 1,
     }
 }
 impl Player {
@@ -298,6 +296,8 @@ fn gallery() {
         for a in 0..12 {
             let pct = [91, 86, 79, 73, 66, 96, 83, 75, 45, 19, 8, 100][a];
             *DATA.lock().unwrap() = Some(Usage {
+                profile: None,
+                report: Default::default(),
                 pct,
                 reset: now() + 7200,
                 updated: now(),

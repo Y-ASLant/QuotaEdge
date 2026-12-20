@@ -1,0 +1,732 @@
+//! Non-modal dashboard. Reuse the native window renderer; no browser runtime.
+use super::*;
+use std::cell::Cell;
+use windows_sys::Win32::Foundation::SIZE as Dimensions;
+const W: i32 = 388;
+const H: i32 = 486;
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Tab {
+    Quota,
+    Tokens,
+    Devices,
+}
+impl Tab {
+    fn at(x: i32) -> Self {
+        match x {
+            ..=225 => Self::Quota,
+            226..=297 => Self::Tokens,
+            _ => Self::Devices,
+        }
+    }
+}
+thread_local! {
+ static WINDOW:Cell<HWND>=const{Cell::new(null_mut())};
+ static MODE:Cell<Tab>=const{Cell::new(Tab::Quota)};
+}
+fn amount(n: Option<u64>) -> String {
+    match n {
+        None => "—".into(),
+        Some(n) if n >= 1000_000_000 => format!("{:.1}B", n as f64 / 1e9),
+        Some(n) if n >= 1000_000 => format!("{:.1}M", n as f64 / 1e6),
+        Some(n) if n >= 1000 => format!("{:.1}K", n as f64 / 1e3),
+        Some(n) => n.to_string(),
+    }
+}
+fn percent(v: Option<i64>) -> String {
+    v.map_or("—".into(), |n| format!("{n}%"))
+}
+pub fn inline(u: &Usage) -> String {
+    if intel::stale(u) {
+        return "请刷新".into();
+    }
+    if let Some(p) = intel::plan(u, now()) {
+        return p.inline();
+    }
+    format!("{} · 今日约 {}%", intel::state(u), u.report.budget)
+}
+unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
+    let token = tab == Tab::Tokens;
+    SetBkMode(c.0, TRANSPARENT as i32);
+    let p = palette();
+    let light = LIGHT.load(Relaxed);
+    let mint = if light { 0x007666 } else { 0x5fe6c3 };
+    let blue = if light { 0x4f59b5 } else { 0xadaaff };
+    let fill = if light { 0xf0f4f9 } else { 0x1e2633 };
+    let text = |x, y, w, size, bold, col, align, label: &str| {
+        c.text(
+            x,
+            y,
+            w,
+            size,
+            if bold { 650 } else { 400 },
+            col,
+            align,
+            label,
+        )
+    };
+    c.rect(0, 0, W, H, 0, p.border);
+    c.rect(1, 1, W - 2, H - 2, 20, p.bg);
+    text(19, 13, 130, 17, true, p.ink, 0, "用量分析");
+    text(340, 12, 38, 20, false, p.dim, DT_CENTER, "×");
+    let Some(u) = u else {
+        text(
+            20,
+            192,
+            W - 40,
+            14,
+            false,
+            p.dim,
+            DT_CENTER,
+            "暂未读取到周额度",
+        );
+        text(20, 234, W - 40, 13, true, p.link, DT_CENTER, "点击这里刷新");
+        return;
+    };
+    let r = &u.report;
+    let stale = intel::stale(u);
+    let at = now();
+    let plan = if stale { None } else { intel::plan(u, at) };
+    let color = if stale || (r.warning && plan.is_none()) || u.pct <= 10 {
+        p.warning
+    } else {
+        mint
+    };
+    text(
+        132,
+        13,
+        199,
+        12,
+        false,
+        p.dim,
+        DT_RIGHT,
+        &format!("{} 更新", local(u.updated)),
+    );
+    c.rect(18, 50, 352, 122, 18, fill);
+    text(32, 57, 75, 13, true, p.ink, 0, "周额度剩余");
+    text(112, 57, 72, 14, true, color, 0, &format!("{}%", u.pct));
+    text(
+        189,
+        57,
+        166,
+        12,
+        false,
+        p.dim,
+        DT_RIGHT,
+        &format!("{} 重置", local(u.reset)),
+    );
+    c.rect(32, 88, 322, 7, 7, p.line);
+    c.rect(32, 88, 322 * u.pct as i32 / 100, 7, 7, color);
+    for (i, (label, value)) in [
+        (
+            if r.backfill[6] > 0 {
+                "今日含补记"
+            } else {
+                "今日已观测"
+            },
+            percent(r.daily[6]),
+        ),
+        ("近一小时", percent(r.hour)),
+        match plan {
+            Some(intel::Plan::Pace { next_day, .. }) => ("未来 24h 目标", format!("{next_day}%")),
+            Some(intel::Plan::Prepare(_)) => ("用卡前剩余", format!("{}%", u.pct)),
+            Some(intel::Plan::Redeem(_)) => ("下一步", "手动用卡".into()),
+            Some(intel::Plan::Hold { .. }) => ("下一步", "等周重置".into()),
+            Some(intel::Plan::Verify) => ("下一步", "核对额度".into()),
+            None => (
+                "今日剩余预算",
+                if stale {
+                    "—".into()
+                } else {
+                    format!("约 {}%", r.budget)
+                },
+            ),
+        },
+    ]
+    .iter()
+    .enumerate()
+    {
+        let x = 26 + 112 * i as i32;
+        if i != 0 {
+            c.rect(x, 110, 1, 43, 0, p.line)
+        }
+        text(x, 102, 112, 12, false, p.dim, DT_CENTER, label);
+        text(
+            x,
+            128,
+            112,
+            17,
+            true,
+            if i == 2 { color } else { p.ink },
+            DT_CENTER,
+            value,
+        );
+    }
+    text(
+        20,
+        182,
+        128,
+        14,
+        true,
+        p.ink,
+        0,
+        if tab == Tab::Devices {
+            "近 7 天补记"
+        } else {
+            "近 7 天趋势"
+        },
+    );
+    c.rect(152, 180, 218, 28, 12, fill);
+    for (i, title) in ["周额度", "Token", "多设备"].iter().enumerate() {
+        let x = 153 + i as i32 * 72;
+        let active = Tab::at(x + 36) == tab;
+        if active {
+            c.rect(x + 1, 182, 70, 24, 10, p.track);
+        }
+        text(
+            x,
+            182,
+            72,
+            12,
+            true,
+            if active { p.ink } else { p.dim },
+            DT_CENTER,
+            title,
+        );
+    }
+    if tab == Tab::Devices {
+        let tracking = intel::history() && u.profile.is_some() && r.saved;
+        let activity = r
+            .pattern
+            .as_ref()
+            .map(|v| {
+                let weekday = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"]
+                    [intel::calendar(u.updated).wDayOfWeek as usize];
+                format!(
+                    "参考 {} 天账号 Token 趋势   ·   {weekday}{}",
+                    v.count,
+                    v.activity()
+                )
+            })
+            .unwrap_or_else(|| {
+                if BUSY.load(Relaxed) && r.tokens.is_none() {
+                    "正在读取账号趋势…".into()
+                } else {
+                    "账号趋势样本不足，暂按额度记录估算".into()
+                }
+            });
+        for (i, (name, value, detail, col)) in [
+            (
+                "日内补记",
+                format!("{}%", r.recovered),
+                "已计入当天，具体时段未知",
+                mint,
+            ),
+            (
+                "跨日消耗",
+                format!("{}%", r.unassigned),
+                "单独列出，不分配到某一天",
+                blue,
+            ),
+            (
+                "跨过重置",
+                format!("{} 次", r.skipped),
+                "跳过缺失时段，避免误算",
+                p.dim,
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let y = 217 + i as i32 * 33;
+            c.rect(21, y + 9, 6, 6, 6, col);
+            text(35, y, 68, 12, false, p.ink, 0, name);
+            text(
+                101,
+                y,
+                54,
+                14,
+                true,
+                col,
+                DT_RIGHT,
+                if tracking { &value } else { "—" },
+            );
+            text(166, y, 201, 12, false, p.dim, DT_RIGHT, detail);
+            if i < 2 {
+                c.rect(21, y + 28, 345, 1, 0, p.line);
+            }
+        }
+        text(15, 322, 358, 12, false, p.dim, DT_CENTER, &activity);
+    } else {
+        let start = u.updated;
+        let series: Vec<_> = (0..7)
+            .map(|i| {
+                let t = start - (6 - i) as i64 * 86400;
+                let day = intel::iso(t);
+                let v = if token {
+                    r.tokens
+                        .as_ref()
+                        .and_then(|tok| tok.daily.get(&day).copied())
+                } else {
+                    r.daily[i].map(|n| n as u64)
+                };
+                (day, v)
+            })
+            .collect();
+        let high = series.iter().filter_map(|s| s.1).max().unwrap_or(0).max(1);
+        let accent = if token { blue } else { mint };
+        for (i, (date, num)) in series.iter().enumerate() {
+            let x = 19 + i as i32 * 50;
+            let height = if let Some(n) = num {
+                if *n == 0 {
+                    2
+                } else {
+                    (58. * (*n as f64 / high as f64)).round().max(4.) as i32
+                }
+            } else {
+                2
+            };
+            let shade = if num.is_none() {
+                p.line
+            } else if i == 6 {
+                accent
+            } else if token {
+                if light {
+                    0x969edb
+                } else {
+                    0x746fbb
+                }
+            } else if light {
+                0x59b5a4
+            } else {
+                0x328b80
+            };
+            c.rect(x + 13, 297 - height, 24, height, 6, shade);
+            if !token && r.backfill[i] > 0 && height > 0 {
+                let part = (height as f64 * r.backfill[i] as f64 / num.unwrap_or(1).max(1) as f64)
+                    .round() as i32;
+                c.rect(x + 13, 297 - height, 24, part.clamp(2, height), 5, blue);
+            }
+            let s = if token {
+                amount(*num)
+            } else {
+                percent(num.map(|n| n as i64))
+            };
+            text(
+                x,
+                273 - height,
+                50,
+                11,
+                true,
+                if i == 6 { accent } else { p.ink },
+                DT_CENTER,
+                &s,
+            );
+            text(
+                x,
+                299,
+                50,
+                11,
+                false,
+                p.dim,
+                DT_CENTER,
+                if i == 6 && !token {
+                    "今天"
+                } else {
+                    &date[5..]
+                },
+            );
+        }
+        let note = if token {
+            if let Some(t) = &r.tokens {
+                format!(
+                    "累计 {}   ·   单日最高 {}   ·   连续 {} 天",
+                    amount(t.total),
+                    amount(t.peak),
+                    amount(t.streak)
+                )
+            } else {
+                if BUSY.load(Relaxed) {
+                    "正在读取 Token 统计…".into()
+                } else {
+                    "Codex 暂未返回 Token 统计".into()
+                }
+            }
+        } else if !intel::history() {
+            "已暂停记录 · 仅展示当前额度".into()
+        } else if r.recovered == 0 && (r.unassigned > 0 || r.skipped > 0) {
+            format!(
+                "跨日另计 {}%  ·  跳过 {} 段跨重置记录  ·  详见多设备",
+                r.unassigned, r.skipped
+            )
+        } else if r.recovered > 0 {
+            format!(
+                "紫色为补记 {}%   ·   跨日另计 {}%   ·   详见多设备",
+                r.recovered, r.unassigned
+            )
+        } else {
+            format!(
+                "今日覆盖 {} 小时 {} 分   ·   昨日 {}   ·   — 表示无数据",
+                r.minutes / 60,
+                r.minutes % 60,
+                percent(r.daily[5])
+            )
+        };
+        text(15, 322, 358, 12, false, p.dim, DT_CENTER, &note);
+    }
+    c.rect(18, 355, 352, 79, 16, fill);
+    let guide = plan.map(|p| p.guide(at));
+    let heading = guide.as_ref().map_or_else(|| intel::state(u), |v| v.0);
+    text(31, 361, 95, 14, true, color, 0, heading);
+    let pred = if stale {
+        "数据过期，请刷新".into()
+    } else if let Some((_, summary, _)) = &guide {
+        summary.clone()
+    } else if u.pct == 0 {
+        "等待额度重置".into()
+    } else if r.confidence == intel::Confidence::Low && r.demand.is_some() {
+        format!("重置前粗估还需 {:.0}%", r.demand.unwrap_or_default())
+    } else if let Some(t) = r.exhaust {
+        format!("预计 {} 用尽", local(t))
+    } else if let Some(n) = r.demand {
+        format!("重置前预计还需 {:.0}%", n)
+    } else if r.pattern.is_some() {
+        "预算已参考账号使用习惯".into()
+    } else {
+        "均分预算 · 暂无耗尽预测".into()
+    };
+    text(110, 361, 245, 12, true, p.ink, DT_RIGHT, &pred);
+    text(
+        31,
+        391,
+        328,
+        12,
+        false,
+        p.dim,
+        0,
+        &if stale {
+            "正在等待有效的周额度数据。".into()
+        } else if let Some((_, _, advice)) = guide {
+            advice
+        } else {
+            intel::advice(u)
+        },
+    );
+    let footer = if stale {
+        "预测暂不可用".into()
+    } else if matches!(plan, Some(intel::Plan::Pace { .. })) {
+        if u.cards.view(at).partial {
+            "仅参考已知的最早到期时间".into()
+        } else if let Some(t) = r.exhaust.filter(|_| r.confidence != intel::Confidence::Low) {
+            format!(
+                "按习惯预计 {} 用完 · 可信度{}",
+                local(t),
+                r.confidence.label()
+            )
+        } else {
+            format!("优先用临期卡 · 预测可信度{}", r.confidence.label())
+        }
+    } else if plan.is_some() {
+        "用卡前请核对官方用量页".into()
+    } else if token && r.tokens.as_ref().is_some_and(|t| now() - t.at >= 900) {
+        "Token 来自缓存，可手动刷新".into()
+    } else if !intel::history() || u.profile.is_none() || !r.saved {
+        "本机未记录额度变化".into()
+    } else {
+        let detail = if tab == Tab::Devices {
+            "按账号统计，不区分设备"
+        } else if r.days < 3 {
+            "有效日需记录 6 小时"
+        } else if r.pattern.is_some() {
+            "已参考账号趋势"
+        } else {
+            "仅参考额度记录"
+        };
+        format!("预测可信度{}  ·  {detail}", r.confidence.label())
+    };
+    text(19, 447, 235, 12, false, p.dim, 0, &footer);
+    text(
+        247,
+        447,
+        57,
+        12,
+        true,
+        p.link,
+        DT_CENTER,
+        if BUSY.load(Relaxed) {
+            "刷新中"
+        } else {
+            "刷新"
+        },
+    );
+    text(308, 447, 66, 12, true, p.link, DT_CENTER, "用量页 ↗");
+}
+unsafe fn render(h: HWND) {
+    let rect = bounds(h);
+    let dims = Dimensions {
+        cx: rect.right - rect.left,
+        cy: rect.bottom - rect.top,
+    };
+    let dpi = ((dims.cx * 96 / W).min(dims.cy * 96 / H)).max(1);
+    let dc = CreateCompatibleDC(null_mut());
+    let pix = smooth::render_pixels(dc, dims.cx, dims.cy, dpi, true, |c| {
+        let d = DATA.lock().unwrap();
+        paint(c, d.as_ref(), MODE.get());
+    });
+    smooth::present(h, dc, dims, &pix);
+    DeleteDC(dc);
+}
+pub unsafe fn redraw() {
+    let h = WINDOW.get();
+    if !h.is_null() {
+        render(h)
+    }
+}
+pub unsafe fn close() {
+    let h = WINDOW.get();
+    if !h.is_null() {
+        DestroyWindow(h);
+    }
+}
+unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize {
+    match msg {
+        WM_CLOSE | WM_RBUTTONUP => {
+            DestroyWindow(h);
+        }
+        WM_KEYDOWN if wp == 27 => {
+            DestroyWindow(h);
+        }
+        WM_DESTROY => {
+            WINDOW.set(null_mut());
+        }
+        WM_LBUTTONUP => {
+            let rect = bounds(h);
+            let x = (lp as u16 as i32) * W / (rect.right - rect.left).max(1);
+            let y = ((lp >> 16) as u16 as i32) * H / (rect.bottom - rect.top).max(1);
+            let bar = GetWindow(h, GW_OWNER);
+            if x >= 333 && y <= 48 {
+                DestroyWindow(h);
+            } else if y > 437 && x >= 306 {
+                usage_page()
+            } else if (y > 437 && x >= 230)
+                || ((210..260).contains(&y) && DATA.lock().unwrap().is_none())
+            {
+                refresh_usage(bar, true);
+                render(h)
+            } else if (174..=212).contains(&y) && (152..=370).contains(&x) {
+                MODE.set(Tab::at(x));
+                render(h)
+            }
+        }
+        _ => return DefWindowProcW(h, msg, wp, lp),
+    }
+    0
+}
+pub unsafe fn show(bar: HWND) {
+    if IsWindowVisible(bar) == 0 {
+        toggle(bar)
+    }
+    hide_tip(bar);
+    if !WINDOW.get().is_null() {
+        SetForegroundWindow(WINDOW.get());
+        redraw();
+        return;
+    }
+    let b = bounds(bar);
+    let area = desktop::work(POINT {
+        x: b.left,
+        y: b.top,
+    });
+    let dpi = (GetDpiForWindow(bar) as i32)
+        .min((area.bottom - area.top - 16) * 96 / H)
+        .min((area.right - area.left - 16) * 96 / W)
+        .max(48);
+    let px = |v: i32| (v * dpi + 95) / 96;
+    let x = if b.left - area.left >= px(W + 8) {
+        b.left - px(W + 8)
+    } else {
+        (b.right + px(8)).min(area.right - px(W))
+    };
+    let y = ((b.top + b.bottom - px(H)) / 2)
+        .min(area.bottom - px(H) - 6)
+        .max(area.top + 6);
+    let class = w!("QuotaEdgeInsights");
+    let instance = GetModuleHandleW(null());
+    let wc = WNDCLASSW {
+        lpfnWndProc: Some(proc),
+        hInstance: instance,
+        hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+        lpszClassName: class,
+        ..zeroed()
+    };
+    RegisterClassW(&wc);
+    let h = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TOOLWINDOW | WS_EX_TOPMOST,
+        class,
+        w!("Quota Edge · 用量分析"),
+        WS_POPUP,
+        x,
+        y,
+        px(W),
+        px(H),
+        bar,
+        null_mut(),
+        instance,
+        null(),
+    );
+    if h.is_null() {
+        return;
+    }
+    WINDOW.set(h);
+    let refresh_needed = DATA
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_none_or(|u| intel::stale(u) || now() - u.updated >= 60);
+    if refresh_needed {
+        refresh(bar);
+    }
+    MODE.set(
+        if DATA.lock().unwrap().as_ref().is_some_and(|u| {
+            u.report.daily.iter().flatten().count() < 2
+                && u.report.recovered == 0
+                && u.report.unassigned == 0
+                && u.report.skipped == 0
+                && (u.report.tokens.is_some() || BUSY.load(Relaxed))
+        }) {
+            Tab::Tokens
+        } else {
+            Tab::Quota
+        },
+    );
+    render(h);
+    ShowWindow(h, SW_SHOW);
+    SetForegroundWindow(h);
+}
+#[test]
+#[ignore]
+fn dashboard_preview() {
+    unsafe {
+        let at = now();
+        let mut tok = intel::Tokens {
+            total: Some(782_544_700),
+            peak: Some(22_155_500),
+            streak: Some(18),
+            at,
+            ..Default::default()
+        };
+        for (i, n) in [
+            2542000, 7100000, 4060000, 10200000, 3300000, 5120000, 3160000,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            tok.daily.insert(intel::iso(at - (6 - i as i64) * 86400), n);
+        }
+        for i in 7..=28 {
+            tok.daily.insert(
+                intel::iso(at - i * 86400),
+                if i % 7 == 0 { 9600000 } else { 3800000 },
+            );
+        }
+        let mut u = Usage {
+            profile: Some(9),
+            pct: 51,
+            reset: at + 3 * 86400 + 7200,
+            updated: at,
+            credits: "0".into(),
+            short: Some(63),
+            cards: Default::default(),
+            report: Default::default(),
+        };
+        intel::attach_tokens(&mut u, tok);
+        let r = &mut u.report;
+        r.recovered = 9;
+        r.backfill = [0, 0, 0, 6, 0, 0, 3];
+        r.unassigned = 4;
+        r.skipped = 1;
+        r.confidence = intel::Confidence::Low;
+        r.days = 8;
+        r.demand = Some(42.);
+        r.peak_hour = Some(20);
+        r.daily = [
+            Some(7),
+            Some(15),
+            Some(12),
+            Some(23),
+            None,
+            Some(18),
+            Some(8),
+        ];
+        r.hour = Some(4);
+        r.budget = 10;
+        r.minutes = 456;
+        r.saved = true;
+        let dc = CreateCompatibleDC(null_mut());
+        for (tab, name) in [
+            (Tab::Quota, "false"),
+            (Tab::Tokens, "true"),
+            (Tab::Devices, "devices"),
+            (Tab::Quota, "plan"),
+            (Tab::Quota, "ready"),
+            (Tab::Quota, "hold"),
+        ] {
+            if name == "plan" {
+                u.pct = 90;
+                u.reset = at + 7 * 86400;
+                u.cards = data::Cards::read(
+                    &serde_json::json!({"availableCount":1,"credits":[{"status":"available","expiresAt":at+5*86400}]}),
+                    at,
+                );
+            } else if name == "ready" {
+                u.pct = 0;
+            } else if name == "hold" {
+                u.reset = at + 4 * 3600;
+            }
+            LIGHT.store(matches!(name, "true" | "devices" | "ready"), Relaxed);
+            let pixels =
+                smooth::render_pixels(dc, W * 2, H * 2, 192, true, |c| paint(c, Some(&u), tab));
+            assert_eq!(pixels.len(), (W * H * 4) as usize);
+            std::fs::write(
+                format!("target/panel-{name}.bgra"),
+                pixels
+                    .iter()
+                    .flat_map(|p| p.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
+        }
+        LIGHT.store(false, Relaxed);
+        DeleteDC(dc);
+        *DATA.lock().unwrap() = Some(u);
+        let (h, tip) = create_pair().unwrap();
+        reveal(h, tip);
+        let initial = bounds(tip);
+        assert!(initial.bottom > initial.top);
+        show(h);
+        let win = WINDOW.get();
+        assert!(!win.is_null() && IsWindowVisible(win) != 0);
+        let rect = bounds(win);
+        SendMessageW(
+            win,
+            WM_LBUTTONUP,
+            0,
+            ((rect.right - rect.left) * 319 / W) as isize
+                | ((((rect.bottom - rect.top) * 190 / H) as isize) << 16),
+        );
+        assert_eq!(MODE.get(), Tab::Devices);
+        for (x, expected) in [(265, Tab::Tokens), (184, Tab::Quota)] {
+            SendMessageW(
+                win,
+                WM_LBUTTONUP,
+                0,
+                ((rect.right - rect.left) * x / W) as isize
+                    | ((((rect.bottom - rect.top) * 190 / H) as isize) << 16),
+            );
+            assert_eq!(MODE.get(), expected);
+        }
+        SendMessageW(win, WM_KEYDOWN, 27, 0);
+        assert!(WINDOW.get().is_null());
+        DestroyWindow(h);
+        *DATA.lock().unwrap() = None;
+    }
+}

@@ -8,6 +8,8 @@ use std::{
 };
 #[derive(Debug)]
 pub struct Usage {
+    pub profile: Option<u64>,
+    pub report: crate::intel::Report,
     pub pct: i64,
     pub reset: i64,
     pub credits: String,
@@ -33,7 +35,8 @@ pub enum Expiry {
 #[derive(Debug, Default)]
 pub struct Cards {
     count: Option<u64>,
-    deadlines: Vec<i64>,
+    // Expiry and optional grant time, ordered by expiry. No redemption IDs.
+    deadlines: Vec<(i64, i64)>,
     permanent: u64,
 }
 #[derive(Debug, PartialEq)]
@@ -59,7 +62,11 @@ impl Cards {
                 Some(Value::Null) => cards.permanent += 1,
                 Some(v) => {
                     if let Some(t) = v.as_i64().filter(|t| *t > at) {
-                        cards.deadlines.push(t)
+                        let grant = row["grantedAt"]
+                            .as_i64()
+                            .filter(|g| (1..=at).contains(g))
+                            .unwrap_or(0);
+                        cards.deadlines.push((t, grant))
                     }
                 }
                 None => {}
@@ -68,16 +75,22 @@ impl Cards {
         cards.deadlines.sort_unstable();
         cards
     }
+    pub fn grant_for(&self, expires: i64) -> i64 {
+        self.deadlines
+            .iter()
+            .find(|d| d.0 == expires)
+            .map_or(0, |d| d.1)
+    }
     // The service can return fewer details than availableCount. Keep only
     // timestamps and counts so an open popup can advance without another query.
     pub fn view(&self, at: i64) -> CardView {
-        let elapsed = self.deadlines.partition_point(|&t| t <= at);
+        let elapsed = self.deadlines.partition_point(|&(t, _)| t <= at);
         let count = self.count.map(|n| n.saturating_sub(elapsed as u64));
         let partial = self.count.unwrap_or(0) > self.deadlines.len() as u64 + self.permanent;
         let next = match count {
             None | Some(0) => None,
             _ => Some(match self.deadlines.get(elapsed) {
-                Some(&t) => Expiry::Timed(t),
+                Some(&(t, _)) => Expiry::Timed(t),
                 None if partial => Expiry::Unknown,
                 None => Expiry::Unlimited,
             }),
@@ -166,7 +179,18 @@ fn parse(r: Value) -> Option<Usage> {
     };
     let updated = now();
     let cards = Cards::read(&r["rateLimitResetCredits"], updated);
+    let profile = r["accountId"]
+        .as_str()
+        .filter(|id| !id.is_empty())
+        .map(|id| {
+            use std::hash::{Hash, Hasher};
+            let mut h = std::collections::hash_map::DefaultHasher::new();
+            (id, b["planType"].as_str()).hash(&mut h);
+            h.finish()
+        });
     Some(Usage {
+        profile,
+        report: Default::default(),
         pct: left(w)?,
         reset: w["resetsAt"].as_i64()?,
         credits,
@@ -175,7 +199,12 @@ fn parse(r: Value) -> Option<Usage> {
         updated,
     })
 }
-fn protocol(mut input: impl Write, output: impl std::io::Read) -> Option<Usage> {
+fn protocol(
+    mut input: impl Write,
+    output: impl std::io::Read,
+    quota: mpsc::Sender<Usage>,
+    force_tokens: bool,
+) -> Option<crate::intel::Tokens> {
     let mut lines = BufReader::new(output).lines();
     let mut receive = |id: i32| -> Option<Value> {
         for line in lines.by_ref() {
@@ -199,7 +228,16 @@ fn protocol(mut input: impl Write, output: impl std::io::Read) -> Option<Usage> 
 "#,
         )
         .ok()?;
-    parse(receive(2)?)
+    let current = parse(receive(2)?)?;
+    let needs_tokens = force_tokens || crate::intel::need_tokens(current.profile);
+    quota.send(current).ok()?;
+    if !needs_tokens {
+        return None;
+    }
+    input
+        .write_all(b"{\"id\":3,\"method\":\"account/usage/read\",\"params\":{}}\n")
+        .ok()?;
+    crate::intel::Tokens::parse(receive(3)?)
 }
 #[cfg(windows)]
 pub fn executable() -> Option<std::path::PathBuf> {
@@ -251,7 +289,11 @@ pub fn executable() -> Option<std::path::PathBuf> {
     }
     candidates.into_iter().find(runnable)
 }
-pub fn read() -> Option<Usage> {
+// A valid quota is a success even if the optional statistics fail.
+pub fn read(
+    force_tokens: bool,
+    publish: impl FnOnce(Usage),
+) -> Option<Option<crate::intel::Tokens>> {
     let exe = executable()?;
     let mut command = Command::new(exe);
     #[cfg(windows)]
@@ -272,11 +314,18 @@ pub fn read() -> Option<Usage> {
         .spawn()
         .ok()?;
     let (tx, rx) = mpsc::channel();
+    let (stats, extra) = mpsc::channel();
     let (i, o) = (child.stdin.take()?, child.stdout.take()?);
     thread::spawn(move || {
-        let _ = tx.send(protocol(i, o));
+        let _ = stats.send(protocol(i, o, tx, force_tokens));
     });
-    let result = rx.recv_timeout(Duration::from_secs(18)).ok().flatten();
+    let result = rx
+        .recv_timeout(Duration::from_secs(18))
+        .ok()
+        .map(|current| {
+            publish(current);
+            extra.recv_timeout(Duration::from_secs(30)).ok().flatten()
+        });
     let _ = child.kill();
     let _ = child.wait();
     result
@@ -291,4 +340,18 @@ fn supports_week_in_either_slot() {
         assert_eq!(u.cards.view(now()).count, None);
     }
     assert!(parse(Value::Null).is_none());
+}
+#[test]
+fn quota_survives_missing_statistics() {
+    let (tx, rx) = mpsc::channel();
+    let responses = br#"{"id":1,"result":{}}
+{"id":2,"result":{"rateLimits":{"secondary":{"windowDurationMins":10080,"usedPercent":7,"resetsAt":123}}}}
+{"id":3,"error":{"code":-32601}}
+"#;
+    let mut out = Vec::new();
+    assert!(protocol(&mut out, &responses[..], tx, true).is_none());
+    assert_eq!(rx.recv().unwrap().pct, 93);
+    assert!(String::from_utf8(out)
+        .unwrap()
+        .contains("account/usage/read"));
 }

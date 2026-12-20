@@ -216,6 +216,8 @@ fn dragon_preview() {
         RING.store(true, Relaxed);
         for (i, pct) in [86, 42, 8, 100, 60, 59, 20, 19, 0].into_iter().enumerate() {
             *DATA.lock().unwrap() = Some(Usage {
+                profile: None,
+                report: Default::default(),
                 pct,
                 reset: now() + 7200,
                 credits: String::new(),

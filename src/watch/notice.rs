@@ -8,6 +8,7 @@ const HEIGHT: i32 = 100;
 const TIMEOUT: u32 = 10_000;
 thread_local! {
     static ACTIVE:Cell<HWND>=const{Cell::new(null_mut())};
+    static COACH:Cell<bool>=const{Cell::new(false)};
     static LINK:RefCell<Option<String>>=const{RefCell::new(None)};
 }
 pub fn enabled() -> bool {
@@ -27,6 +28,20 @@ pub unsafe fn close() {
     if !hwnd.is_null() {
         DestroyWindow(hwnd);
     }
+}
+pub(crate) unsafe fn coach(h: HWND, title: &str, body: String) -> bool {
+    if !ACTIVE.get().is_null() {
+        return false;
+    }
+    show(
+        h,
+        Notice {
+            key: "coach".into(),
+            title: title.into(),
+            body,
+            link: None,
+        },
+    )
 }
 struct Notice {
     key: String,
@@ -135,7 +150,17 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             let x = lp as u16 as i32 * 96 / GetDpiForWindow(h).max(1) as i32;
             let y = (lp >> 16) as u16 as i32 * 96 / GetDpiForWindow(h).max(1) as i32;
             let link = LINK.with(|s| s.borrow().clone());
+            let coach = COACH.get();
             DestroyWindow(h);
+            if coach {
+                if !(x >= WIDTH - 36 && y < 36) {
+                    let bar = GetWindow(TIP.load(Relaxed), GW_OWNER);
+                    if !bar.is_null() {
+                        overview::show(bar)
+                    }
+                }
+                return 0;
+            }
             if !(x >= WIDTH - 36 && y < 36) {
                 open_link(link, y >= 68 && x < 163);
             }
@@ -163,7 +188,20 @@ unsafe fn pixels(dc: HDC, dims: Dimensions, dpi: i32, n: &Notice) -> Vec<u32> {
         c.text(80, 10, 232, 15, 700, p.ink, 0, &n.title);
         c.text(WIDTH - 33, 5, 26, 18, 400, p.dim, DT_CENTER, "×");
         c.text(80, 36, 258, 13, 450, p.ink, 0, &n.body);
-        c.text(80, 65, 88, 12, 400, p.link, 0, "GPT Resets ↗");
+        c.text(
+            80,
+            65,
+            88,
+            12,
+            400,
+            p.link,
+            0,
+            if n.key == "coach" {
+                "用量分析 ↗"
+            } else {
+                "GPT Resets ↗"
+            },
+        );
         c.text(
             169,
             65,
@@ -262,6 +300,7 @@ unsafe fn show(bar: HWND, n: Notice) -> bool {
         return false;
     }
     LINK.with(|s| *s.borrow_mut() = n.link);
+    COACH.set(n.key == "coach");
     ACTIVE.set(h);
     ShowWindow(h, SW_SHOWNOACTIVATE);
     true

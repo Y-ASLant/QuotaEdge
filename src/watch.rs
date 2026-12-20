@@ -373,3 +373,24 @@ mod tests {
         println!("public event {:?}", feed.lines());
     }
 }
+// Read on the UI thread, where the announcement feed is owned. A card
+// grant or a statistical hint must never suppress a valid redemption window.
+pub fn check_before_card(at: i64) -> bool {
+    enabled()
+        && VIEW.with(|v| {
+            let f = v.borrow();
+            !f.banked
+                && match f.event(at) {
+                    Event::Scheduled(t, _) => t - at <= 6 * 3600,
+                    Event::Awaiting => true,
+                    _ => false,
+                }
+        })
+}
+pub fn upcoming(before: i64) -> bool {
+    enabled()
+        && VIEW.with(|v| {
+            let f = v.borrow();
+            !f.banked && matches!(f.event(now()),Event::Scheduled(t,_) if t<=before)
+        })
+}
