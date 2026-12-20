@@ -186,8 +186,11 @@ fn protocol(mut input: impl Write, output: impl std::io::Read) -> Option<Usage> 
         }
         None
     };
-    input.write_all(br#"{"id":1,"method":"initialize","params":{"clientInfo":{"name":"quota-edge","version":"1.1.0"}}}
-"#).ok()?;
+    let init = serde_json::json!({
+        "id": 1, "method": "initialize",
+        "params": {"clientInfo": {"name": "quota-edge", "version": env!("CARGO_PKG_VERSION")}}
+    });
+    writeln!(input, "{init}").ok()?;
     receive(1)?;
     input
         .write_all(

@@ -1,8 +1,14 @@
 Unicode True
+VIProductVersion "1.2.0.0"
+VIAddVersionKey "ProductName" "Quota Edge"
+VIAddVersionKey "ProductVersion" "1.2.0"
+VIAddVersionKey "FileVersion" "1.2.0"
+VIAddVersionKey "FileDescription" "Quota Edge for Windows x64"
+VIAddVersionKey "LegalCopyright" "Quota Edge contributors"
 !include "MUI2.nsh"
 !include "x64.nsh"
 Name "Quota Edge"
-OutFile "QuotaEdge-1.1.1-x64-Setup.exe"
+OutFile "QuotaEdge-1.2.0-x64-Setup.exe"
 RequestExecutionLevel user
 InstallDir "$LOCALAPPDATA\Programs\Quota Edge"
 SetCompressor /SOLID lzma
@@ -37,7 +43,7 @@ Section
   CreateShortcut "$SMPROGRAMS\Quota Edge.lnk" "$INSTDIR\quota-edge.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "Quota Edge"
   WriteRegStr HKCU "${REGKEY}" "Publisher" "zaixsen"
-  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.1.1"
+  WriteRegStr HKCU "${REGKEY}" "DisplayVersion" "1.2.0"
   WriteRegStr HKCU "${REGKEY}" "DisplayIcon" "$INSTDIR\quota-edge.exe"
   WriteRegStr HKCU "${REGKEY}" "UninstallString" '"$INSTDIR\Uninstall.exe"'
   WriteRegDWORD HKCU "${REGKEY}" "NoModify" 1
