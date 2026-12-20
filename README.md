@@ -8,6 +8,19 @@
 
 ![透明进度条与悬停提示框，演示数据](docs/preview.png)
 
+## 重置公告与桌面提醒（Windows 源码版）
+
+**这个功能已加入 main，1.2.0 安装包尚未包含。** [从源码构建](#数据与构建)后，右键悬浮窗或托盘图标，勾选「跟踪重置公告 · GPT Resets」。首次启用时会记住已有公告，不补发旧消息。
+
+![深浅色桌面提醒预览，时间为模拟数据](docs/reset-notice.png)
+
+开启后，程序每 3 分钟查询一次 [GPT Resets](https://gpt-resets.com/) 的公开记录。悬停可查看最新消息。有明确时间的预告会显示本地时间和倒计时，只有线索时显示「时间待定」。预告到点后会重新查询账户额度，实际是否重置以账户数据为准。
+
+- 新消息会在屏幕右下角显示 10 秒，不抢焦点。点击正文查看来源，点击 × 提前关闭。相同消息不会因重复查询或重启而反复弹出。
+- 右键选择「预览重置提醒」可试看效果。只想在悬停时查看公告，可以取消勾选「新重置消息弹窗」。
+
+公告跟踪默认关闭。开启后，程序仅向[第三方公开接口](https://gpt-resets.com/api/docs)请求公告，不发送 Codex 账户信息或额度数据。已读消息标识保存在本机。
+
 ## Windows 1.2.0 新功能
 
 [下载 Windows 1.2.0 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.2.0/QuotaEdge-1.2.0-x64-Setup.exe) · [查看发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1)
@@ -94,4 +107,4 @@ cargo build --locked --release
 makensis /INPUTCHARSET UTF8 setup.nsi
 ```
 
-可选的 `cargo test --locked --release -- --include-ignored --skip live_download --test-threads=1` 会短暂打开测试窗口，并在当前目录生成模拟数据预览文件。正式程序在 `target\release\quota-edge.exe`。依赖许可见 [第三方声明](THIRD-PARTY-NOTICES.txt)。
+可选的 `cargo test --locked --release -- --include-ignored --skip live_download --skip live_feed --test-threads=1` 会跳过联网测试，短暂打开测试窗口，并在当前目录生成模拟数据预览文件。正式程序在 `target\release\quota-edge.exe`。依赖许可见 [第三方声明](THIRD-PARTY-NOTICES.txt)。

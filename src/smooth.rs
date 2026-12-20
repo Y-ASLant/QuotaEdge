@@ -4,6 +4,22 @@ use windows_sys::Win32::Foundation::SIZE as Dimensions;
 // Render at 4x on both axes, then average premultiplied samples.
 // This covers the external silhouette too, unlike a binary window region.
 pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -> Vec<u32> {
+    render_pixels(dc, width, height, dpi, detail, |c| {
+        if detail && slider::active() {
+            slider::paint(c)
+        } else {
+            c.render(detail)
+        }
+    })
+}
+pub(super) unsafe fn render_pixels(
+    dc: HDC,
+    width: i32,
+    height: i32,
+    dpi: i32,
+    detail: bool,
+    paint: impl FnOnce(&Canvas),
+) -> Vec<u32> {
     let factor = 4;
     let (w, h) = (width * factor, height * factor);
     let mut info: BITMAPINFO = zeroed();
@@ -22,11 +38,7 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
     }
     let old = SelectObject(dc, bitmap);
     let c = Canvas(dc, dpi * factor);
-    if detail && slider::active() {
-        slider::paint(&c)
-    } else {
-        c.render(detail)
-    }
+    paint(&c);
     GdiFlush();
     let src = std::slice::from_raw_parts(raw as *const u32, (w * h) as usize);
     let pal = palette();
@@ -188,6 +200,14 @@ pub unsafe fn draw(h: HWND, detail: bool) -> bool {
     } else {
         pixels(dc, dims.cx, dims.cy, dpi, detail)
     };
+    let ok = present(h, dc, dims, &pixels);
+    DeleteDC(dc);
+    ok
+}
+pub(super) unsafe fn present(h: HWND, dc: HDC, dims: Dimensions, pixels: &[u32]) -> bool {
+    if pixels.len() != (dims.cx * dims.cy) as usize {
+        return false;
+    }
     let mut info: BITMAPINFO = zeroed();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: 40,
@@ -223,6 +243,5 @@ pub unsafe fn draw(h: HWND, detail: bool) -> bool {
         SelectObject(dc, old);
     }
     DeleteObject(bitmap);
-    DeleteDC(dc);
     ok
 }

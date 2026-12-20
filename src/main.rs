@@ -9,6 +9,7 @@ mod skin;
 mod slider;
 mod smooth;
 mod update;
+mod watch;
 use desktop::*;
 use windows_sys::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY};
 #[test]
@@ -36,6 +37,9 @@ fn render_examples() {
         let screen = GetDC(null_mut());
         let dc = CreateCompatibleDC(screen);
         for light in [false, true] {
+            if std::env::var_os("QUOTA_WATCH_DEMO").is_some() {
+                watch::demo(!light);
+            }
             LIGHT.store(light, Relaxed);
             for pct in [100, 85, 68, 50, 27, 10, 1, 0] {
                 DATA.lock().unwrap().as_mut().unwrap().pct = pct;
@@ -165,14 +169,15 @@ fn tip_height() -> i32 {
     detail_height(DATA.lock().unwrap().as_ref())
 }
 fn detail_height(u: Option<&Usage>) -> i32 {
-    146 + u.map_or(0, |a| {
-        22 * a.short.is_some() as i32
-            + match a.cards.view(now()).next {
-                Some(data::Expiry::Timed(_)) => 50,
-                Some(_) => 28,
-                None => 0,
-            }
-    })
+    146 + watch::height()
+        + u.map_or(0, |a| {
+            22 * a.short.is_some() as i32
+                + match a.cards.view(now()).next {
+                    Some(data::Expiry::Timed(_)) => 50,
+                    Some(_) => 28,
+                    None => 0,
+                }
+        })
 }
 thread_local! {static NEXT_EXPIRY:std::cell::Cell<Option<i64>>=const{std::cell::Cell::new(None)};}
 static SYSTEM_LIGHT: AtomicBool = AtomicBool::new(false);
@@ -440,6 +445,7 @@ impl Canvas {
         NEXT_EXPIRY.set(None);
         self.rect(0, 0, TIP_WIDTH, detail_height(u), 22, pal.border);
         self.rect(1, 1, TIP_WIDTH - 2, detail_height(u) - 2, 20, pal.bg);
+        watch::draw(self, &pal, detail_height(u) - watch::height());
         self.rect(14, 16, 7, 7, 7, accent);
         self.text(28, 7, 126, 14, 600, pal.ink, 0, "Codex 周额度");
         self.text(156, 7, 64, 18, 650, accent, DT_RIGHT, &label);
@@ -597,6 +603,19 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         }
         WM_LBUTTONUP if !open => up(h),
         WM_CAPTURECHANGED if !open => cancel(h),
+        watch::READY => {
+            watch::receive(bar);
+            if IsWindowVisible(tip) != 0 && !slider::active() {
+                layout(tip, true);
+            }
+        }
+        WM_TIMER if wp == watch::DEADLINE => {
+            watch::deadline(bar);
+            if IsWindowVisible(tip) != 0 && !slider::active() {
+                layout(tip, true);
+            }
+        }
+        WM_TIMER if wp == 11 => watch::poll(bar),
         update::NOTIFY => update::finish(bar),
         WM_TIMER if wp == 10 => motion::tick(bar),
         WM_TIMER if wp == 9 => {
@@ -667,7 +686,11 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             GetClientRect(h, &mut r);
             let y = (lp >> 16) as i32;
             let x = lp as u16 as i32;
-            if y > r.bottom - 34 * GetDpiForWindow(h) as i32 / 96 && x > r.right / 2 {
+            let dpi = GetDpiForWindow(h) as i32;
+            let top = r.bottom - (watch::height() * dpi + 48) / 96;
+            if watch::enabled() && y >= top {
+                watch::open(y >= r.bottom - 27 * dpi / 96 && x < 100 * dpi / 96);
+            } else if y > top - 34 * dpi / 96 && x > r.right / 2 {
                 usage_page()
             }
         }
@@ -747,6 +770,8 @@ fn main() {
         let Some((h, _)) = create_pair() else { return };
         TASKBAR.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         tray(h, NIM_ADD);
+        watch::init(h);
+        SetTimer(h, 11, 180000, None);
         SetTimer(h, 1, 300000, None);
         dragon::sync(h);
         SetTimer(h, 7, 18000, None);

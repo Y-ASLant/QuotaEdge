@@ -89,7 +89,7 @@ fn parse(raw: &[u8], current: &str) -> Result<Option<Release>, String> {
         .to_ascii_lowercase();
     Ok(Some(r))
 }
-fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
+pub(super) fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let mut dir = [0u16; 1024];
     let n = unsafe { GetSystemDirectoryW(dir.as_mut_ptr(), 1024) } as usize;
     if n == 0 || n >= dir.len() {
@@ -111,7 +111,7 @@ fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
             "--connect-timeout",
             "12",
             "--max-time",
-            if url == API { "25" } else { "120" },
+            if url.starts_with(ROOT) { "120" } else { "25" },
             "--max-filesize",
             &max.to_string(),
             "-A",

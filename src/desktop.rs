@@ -73,7 +73,7 @@ pub fn save() {
         ),
     );
 }
-unsafe fn work(p: POINT) -> RECT {
+pub(super) unsafe fn work(p: POINT) -> RECT {
     let mut info: MONITORINFO = zeroed();
     info.cbSize = size_of::<MONITORINFO>() as u32;
     GetMonitorInfoW(MonitorFromPoint(p, MONITOR_DEFAULTTONEAREST), &mut info);
@@ -334,6 +334,16 @@ pub unsafe fn menu(h: HWND) {
             w!("显示悬浮窗")
         },
     );
+    AppendMenuW(
+        m,
+        flag(watch::enabled()),
+        27,
+        w!("跟踪重置公告 · GPT Resets"),
+    );
+    if watch::enabled() {
+        AppendMenuW(m, flag(watch::notice::enabled()), 28, w!("新重置消息弹窗"));
+        AppendMenuW(m, MF_STRING, 29, w!("预览重置提醒"));
+    }
     update::menu(m);
     AppendMenuW(m, MF_STRING, 3, w!("退出 Quota Edge"));
     let pt = cursor();
@@ -372,6 +382,9 @@ pub unsafe fn menu(h: HWND) {
         }
         25 => dragon::toggle_fx(h),
         26 => motion::play(h, 12),
+        27 => watch::toggle(h),
+        28 => watch::notice::toggle(),
+        29 => watch::notice::preview(h),
         20 => update::check(h, true),
         21 => update::toggle(),
         22..=24 => skin::theme(h, id - 22),
