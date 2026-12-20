@@ -86,9 +86,9 @@ pub(super) fn over(bg: u32, fg: u32) -> u32 {
 }
 fn portrait(n: Option<i64>) -> &'static [u8] {
     match n {
-        Some(60..) => motion::sprite(24),
-        Some(..=19) => motion::sprite(60),
-        _ => motion::sprite(48),
+        Some(60..) => include_bytes!("../art/joy.bin"),
+        Some(..=19) => include_bytes!("../art/rest.bin"),
+        _ => include_bytes!("../art/think.bin"),
     }
 }
 unsafe fn base(dc: HDC, (w, h, dpi, _n, _, _): Key) -> Vec<u32> {
@@ -108,7 +108,11 @@ fn paint(dst: &mut [u32], w: i32, h: i32, n: Option<i64>) {
     let custom = skin::picture();
     let (art, aw, ah, dy) = if custom.is_none() && ANIMATE.load(Relaxed) {
         let (a, d) = motion::pose();
-        (a, 288, 204, d)
+        if a.len() == 192 * 136 * 4 {
+            (a, 192, 136, d)
+        } else {
+            (a, 288, 204, d * 3 / 2)
+        }
     } else {
         (
             custom.as_deref().unwrap_or_else(|| portrait(n)),

@@ -42,7 +42,7 @@ pub fn load() {
             != Some("off"),
         Relaxed,
     );
-    let shape = std::fs::read_to_string(path().join("shape")).unwrap_or_default();
+    let shape = std::fs::read_to_string(path().join("shape")).unwrap_or_else(|_| "dragon".into());
     PET.store(shape == "dragon", Relaxed);
     RING.store(shape != "bar", Relaxed);
     if let Ok(s) = std::fs::read_to_string(path().join("position")) {
@@ -318,7 +318,7 @@ pub unsafe fn menu(h: HWND) {
         w!("序列帧与圆环动效"),
     );
     if motion::active() {
-        AppendMenuW(m, MF_STRING, 26, w!("预览角色的 12 组动作"));
+        AppendMenuW(m, MF_STRING, 26, w!("预览龙娘的 12 组动作"));
     }
     AppendMenuW(m, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
     AppendMenuW(m, MF_STRING, 5, w!("回到右侧中间"));

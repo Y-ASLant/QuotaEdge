@@ -40,84 +40,15 @@ pub fn sprite(id: usize) -> &'static [u8] {
                 return out;
             }
         }
-        (0..72).flat_map(mascot).collect()
+        Vec::new()
     });
+    if atlas.is_empty() {
+        const SIZE: usize = 192 * 136 * 4;
+        static BUILTIN: &[u8; 72 * SIZE] = include_bytes!("../art/poses.bin");
+        return &BUILTIN[id * SIZE..(id + 1) * SIZE];
+    }
     &atlas[id * N..(id + 1) * N]
 }
-// Draw a little mint robot when no private artwork is installed.
-fn mascot(id: usize) -> Vec<u8> {
-    let mut pixels = vec![0u8; N];
-    let mut oval = |cx: i32, cy: i32, w: i32, h: i32, color: u32| {
-        for y in (cy - h).max(0)..=(cy + h).min(203) {
-            for x in (cx - w).max(0)..=(cx + w).min(287) {
-                if (x - cx).pow(2) * h * h + (y - cy).pow(2) * w * w <= w * w * h * h {
-                    let i = ((y * 288 + x) * 4) as usize;
-                    pixels[i..i + 4].copy_from_slice(&color.to_le_bytes());
-                }
-            }
-        }
-    };
-    let row = id / 6;
-    let f = (id % 6) as i32;
-    let ink = 0xff192944;
-    let mint = 0xff65ebcf;
-    let white = 0xffefffff;
-    let x = 144 + if row == 7 { (f - 2) * 6 } else { 0 };
-    let y = 111
-        + match row {
-            2 => [0, 5, 14, 9, 0, 2][f as usize],
-            4 | 11 => 5 - f * 2,
-            10 => [6, 4, 1, 0, 2, 5][f as usize],
-            _ => 0,
-        };
-    let gaze = match row {
-        6 if f == 5 => 0,
-        6 | 8 => (f - 2) * 6,
-        _ => 0,
-    };
-    let eyes = match row {
-        5 => (16 - f * 3).max(2),
-        9 => 14 - f * 2,
-        10 => 2,
-        11 => 2 + f * 3,
-        _ => 15,
-    };
-    let lift = match row {
-        0 | 11 => f * 17,
-        1 => f * 18,
-        3 => f * 12,
-        _ => 0,
-    };
-    for s in [-1, 1] {
-        let hand = y + 39
-            - if s == 1 || row == 0 || row == 11 {
-                lift
-            } else {
-                0
-            };
-        oval(x + s * 98, hand, 19, 24, ink);
-        oval(x + s * 98, hand, 14, 19, mint);
-    }
-    oval(x, y - 69, 5, 19, ink);
-    oval(x, y - 82, 12, 12, ink);
-    oval(x, y - 82, 8, 8, mint);
-    oval(x, y, 97, 72, ink);
-    oval(x, y, 91, 66, white);
-    oval(x, y, 78, 50, ink);
-    for s in [-1, 1] {
-        oval(
-            x + s * 32 + gaze,
-            y + if row == 6 && f == 5 { 10 } else { -4 },
-            8,
-            eyes,
-            mint,
-        );
-        oval(x + s * 52, y + 17, 9, 4, 0xffff99ad);
-    }
-    oval(x, y + 20, 8, if row == 9 { 3 + f } else { 4 }, white);
-    pixels
-}
-
 #[derive(Clone, Copy, Default)]
 struct Player {
     a: usize,
@@ -220,7 +151,7 @@ pub fn reset() {
 }
 pub fn pose() -> (&'static [u8], i32) {
     let (id, dy) = P.get().frame();
-    (sprite(id), dy * 3 / 2)
+    (sprite(id), dy)
 }
 unsafe fn look(h: HWND) -> u8 {
     let b = bounds(h);

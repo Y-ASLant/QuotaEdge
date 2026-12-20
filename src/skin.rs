@@ -105,7 +105,7 @@ pub unsafe fn menu(m: HMENU, pet: bool) -> Vec<String> {
             text.as_ptr(),
         );
     };
-    item(11, pet && selected.is_none(), "互动角色 · 随额度变换");
+    item(11, pet && selected.is_none(), "龙娘 · 随额度变换");
     let list = names();
     for (i, n) in list.iter().enumerate() {
         item(
@@ -272,7 +272,7 @@ pub(super) fn decode(p: &Path) -> Option<Rc<[u8]>> {
 }
 #[test]
 fn png_import() {
-    let p = std::env::current_dir().unwrap().join("docs/rings.png");
+    let p = std::env::current_dir().unwrap().join("art/happy.png");
     let pic = decode(&p).unwrap();
     assert_eq!(pic.len(), 288 * 204 * 4);
 
@@ -281,7 +281,7 @@ fn png_import() {
 }
 #[test]
 fn saved_selection() {
-    let name = import(&std::env::current_dir().unwrap().join("docs/rings.png")).unwrap();
+    let name = import(&std::env::current_dir().unwrap().join("art/happy.png")).unwrap();
     let list = names();
     let id = 100 + list.iter().position(|n| *n == name).unwrap() as i32;
     unsafe {
@@ -303,8 +303,8 @@ fn saved_selection() {
 fn numbered_frames() {
     let folder = dir().join("test.frames");
     fs::create_dir_all(&folder).unwrap();
-    fs::copy("docs/rings.png", folder.join("001.png")).unwrap();
-    fs::copy("docs/rings.png", folder.join("003.png")).unwrap();
+    fs::copy("art/happy.png", folder.join("001.png")).unwrap();
+    fs::copy("art/happy.png", folder.join("003.png")).unwrap();
     load_frames(Some("test.png"));
     assert_eq!(sequence_len(), 1);
     advance();
