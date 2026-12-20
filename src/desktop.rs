@@ -298,54 +298,71 @@ pub unsafe fn toggle(h: HWND) {
     }
     dragon::sync(h);
 }
-pub unsafe fn menu(h: HWND) {
-    hide_tip(h);
+unsafe fn build_menu(visible: bool) -> (HMENU, Vec<String>) {
     let m = CreatePopupMenu();
     let flag = |b| if b { MF_CHECKED } else { MF_STRING };
-    AppendMenuW(m, MF_STRING, 1, w!("立即刷新"));
-    AppendMenuW(m, MF_STRING, 2, w!("打开官方用量页"));
+    let group = |name| {
+        let sub = CreatePopupMenu();
+        AppendMenuW(m, MF_POPUP, sub as usize, name);
+        sub
+    };
+    AppendMenuW(m, MF_STRING, 1, w!("刷新额度"));
+    AppendMenuW(m, MF_STRING, 2, w!("打开用量页"));
     AppendMenuW(m, MF_SEPARATOR, 0, null());
-    let ring = RING.load(Relaxed);
-    let pet = PET.load(Relaxed);
-    let skins = skin::menu(m, pet);
-    AppendMenuW(m, flag(ring && !pet), 9, w!("空心圆环"));
-    AppendMenuW(m, flag(!ring), 10, w!("竖向进度条"));
-    AppendMenuW(m, MF_STRING, 8, w!("悬浮窗大小…"));
+
+    let appearance = group(w!("外观与动效"));
+    let skins = skin::menu(appearance, PET.load(Relaxed));
+    AppendMenuW(appearance, MF_SEPARATOR, 0, null());
     AppendMenuW(
-        m,
+        appearance,
         flag(dragon::ANIMATE.load(Relaxed)),
         25,
-        w!("序列帧与圆环动效"),
+        w!("开启动画"),
     );
     if motion::active() {
-        AppendMenuW(m, MF_STRING, 26, w!("预览龙娘的 12 组动作"));
+        AppendMenuW(appearance, MF_STRING, 26, w!("预览龙娘动作"));
     }
-    AppendMenuW(m, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
-    AppendMenuW(m, MF_STRING, 5, w!("回到右侧中间"));
-    AppendMenuW(m, flag(startup(false)), 6, w!("开机自启"));
+    let position = group(w!("大小与位置"));
+    AppendMenuW(position, MF_STRING, 8, w!("调整大小…"));
+    AppendMenuW(position, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
+    AppendMenuW(position, MF_STRING, 5, w!("移到右侧中间"));
+
+    let alerts = group(w!("重置提醒"));
+    let tracking = watch::enabled();
+    AppendMenuW(alerts, flag(tracking), 27, w!("跟踪重置公告"));
+    AppendMenuW(
+        alerts,
+        if tracking {
+            flag(watch::notice::enabled())
+        } else {
+            MF_GRAYED
+        },
+        28,
+        w!("新消息弹窗"),
+    );
+    AppendMenuW(alerts, MF_STRING, 29, w!("预览弹窗"));
+
+    let system = group(w!("启动与更新"));
+    AppendMenuW(system, flag(startup(false)), 6, w!("开机自启"));
+    AppendMenuW(system, MF_SEPARATOR, 0, null());
+    update::menu(system);
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     AppendMenuW(
         m,
         MF_STRING,
         7,
-        if IsWindowVisible(h) != 0 {
-            w!("隐藏到托盘")
+        if visible {
+            w!("隐藏悬浮窗")
         } else {
             w!("显示悬浮窗")
         },
     );
-    AppendMenuW(
-        m,
-        flag(watch::enabled()),
-        27,
-        w!("跟踪重置公告 · GPT Resets"),
-    );
-    if watch::enabled() {
-        AppendMenuW(m, flag(watch::notice::enabled()), 28, w!("新重置消息弹窗"));
-        AppendMenuW(m, MF_STRING, 29, w!("预览重置提醒"));
-    }
-    update::menu(m);
     AppendMenuW(m, MF_STRING, 3, w!("退出 Quota Edge"));
+    (m, skins)
+}
+pub unsafe fn menu(h: HWND) {
+    hide_tip(h);
+    let (m, skins) = build_menu(IsWindowVisible(h) != 0);
     let pt = cursor();
     SetForegroundWindow(h);
     let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
@@ -381,7 +398,12 @@ pub unsafe fn menu(h: HWND) {
             MessageBoxW(h,w!("在皮肤文件夹中放入自己的首帧，例如 小猫.png。\n建立同名文件夹 小猫.frames，依次放入 001.png、002.png 等后续帧。\n\n重新选择这张皮肤即可循环播放，每秒约 24 帧，最多 60 帧。使用相同尺寸的透明 PNG 效果更好。"),w!("PNG 序列帧"),MB_OK);
         }
         25 => dragon::toggle_fx(h),
-        26 => motion::play(h, 12),
+        26 => {
+            if IsWindowVisible(h) == 0 {
+                toggle(h);
+            }
+            motion::play(h, 12);
+        }
         27 => watch::toggle(h),
         28 => watch::notice::toggle(),
         29 => watch::notice::preview(h),
@@ -416,5 +438,63 @@ pub unsafe fn menu(h: HWND) {
             );
         }
         _ => {}
+    }
+}
+#[test]
+fn grouped_menu() {
+    unsafe fn commands(m: HMENU, ids: &mut Vec<u32>) {
+        for i in 0..GetMenuItemCount(m) {
+            let child = GetSubMenu(m, i);
+            if !child.is_null() {
+                commands(child, ids);
+                continue;
+            }
+            let id = GetMenuItemID(m, i);
+            if id != 0 && id != u32::MAX {
+                ids.push(id);
+            }
+        }
+    }
+    unsafe {
+        let old_pet = PET.swap(true, Relaxed);
+        let old_ring = RING.swap(true, Relaxed);
+        let old_fx = dragon::ANIMATE.swap(true, Relaxed);
+        for visible in [true, false] {
+            let (m, skins) = build_menu(visible);
+            assert_eq!(GetMenuItemCount(m), 10); // 8 entries and 2 separators
+            let mut ids = Vec::new();
+            commands(m, &mut ids);
+            ids.sort_unstable();
+            let mut expected: Vec<u32> = (1..=14)
+                .chain(20..=29)
+                .chain(100..100 + skins.len() as u32)
+                .collect();
+            expected.sort_unstable();
+            assert_eq!(ids, expected);
+            let mut buf = [0u16; 64];
+            let n = GetMenuStringW(m, 7, buf.as_mut_ptr(), 64, MF_BYCOMMAND);
+            assert_eq!(
+                String::from_utf16_lossy(&buf[..n as usize]),
+                if visible {
+                    "隐藏悬浮窗"
+                } else {
+                    "显示悬浮窗"
+                }
+            );
+            for i in 3..=6 {
+                assert!(!GetSubMenu(m, i).is_null());
+            }
+            let appearance = GetSubMenu(m, 3);
+            assert_ne!(GetMenuState(appearance, 11, MF_BYCOMMAND) & MF_CHECKED, 0);
+            assert_eq!(GetMenuState(appearance, 9, MF_BYCOMMAND) & MF_CHECKED, 0);
+            assert_ne!(
+                GetMenuState(GetSubMenu(m, 5), 28, MF_BYCOMMAND) & MF_GRAYED,
+                0
+            );
+            DestroyMenu(m);
+        }
+        PET.store(old_pet, Relaxed);
+        RING.store(old_ring, Relaxed);
+        dragon::ANIMATE.store(old_fx, Relaxed);
     }
 }

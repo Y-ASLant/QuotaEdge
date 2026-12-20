@@ -90,9 +90,10 @@ pub unsafe fn theme(h: HWND, i: i32) {
     tray(h, NIM_MODIFY);
 }
 pub unsafe fn menu(m: HMENU, pet: bool) -> Vec<String> {
-    let sub = CreatePopupMenu();
+    let custom = CreatePopupMenu();
+    let colors = CreatePopupMenu();
     let selected = CURRENT.with(|v| v.borrow().as_ref().map(|p| p.0.clone()));
-    let item = |id, checked: bool, label: &str| {
+    let item = |sub: HMENU, id, checked: bool, label: &str| {
         let text: Vec<_> = label
             .replace('&', "&&")
             .encode_utf16()
@@ -105,31 +106,44 @@ pub unsafe fn menu(m: HMENU, pet: bool) -> Vec<String> {
             text.as_ptr(),
         );
     };
-    item(11, pet && selected.is_none(), "龙娘 · 随额度变换");
+    let ring = RING.load(Relaxed);
+    item(m, 11, pet && selected.is_none(), "龙娘圆环");
+    item(m, 9, ring && !pet, "空心圆环");
+    item(m, 10, !ring, "竖向进度条");
+    AppendMenuW(m, MF_SEPARATOR, 0, null());
     let list = names();
     for (i, n) in list.iter().enumerate() {
         item(
+            custom,
             100 + i,
             pet && selected.as_ref() == Some(n),
             &n[..n.len() - 4],
         );
     }
-    item(12, false, "导入 PNG 皮肤…");
-    item(13, false, "打开皮肤文件夹");
-    item(14, false, "如何使用 PNG 序列帧？");
-    AppendMenuW(sub, MF_SEPARATOR, 0, null());
+    if !list.is_empty() {
+        AppendMenuW(custom, MF_SEPARATOR, 0, null());
+    }
+    item(custom, 12, false, "导入 PNG 皮肤…");
+    item(custom, 13, false, "打开皮肤文件夹");
+    item(custom, 14, false, "动画皮肤说明");
+    AppendMenuW(
+        m,
+        MF_POPUP
+            | if pet && selected.is_some() {
+                MF_CHECKED
+            } else {
+                0
+            },
+        custom as usize,
+        w!("自定义皮肤"),
+    );
     for (i, title) in ["经典 · 绿金红", "星云 · 紫粉", "海盐 · 蓝青"]
         .iter()
         .enumerate()
     {
-        item(22 + i, TONE.load(Relaxed) == i as i32, title);
+        item(colors, 22 + i, TONE.load(Relaxed) == i as i32, title);
     }
-    AppendMenuW(
-        m,
-        MF_POPUP | if pet { MF_CHECKED } else { 0 },
-        sub as usize,
-        w!("换肤与配色"),
-    );
+    AppendMenuW(m, MF_POPUP, colors as usize, w!("额度配色"));
     list
 }
 pub unsafe fn open_folder(h: HWND) {
@@ -292,7 +306,8 @@ fn saved_selection() {
         assert_eq!(picture().unwrap(), imported);
         let parent = CreatePopupMenu();
         menu(parent, true);
-        let sub = GetSubMenu(parent, 0);
+        let sub = GetSubMenu(parent, 4);
+        assert!(!sub.is_null());
         assert!(GetMenuState(sub, id as u32, MF_BYCOMMAND) & MF_CHECKED != 0);
         DestroyMenu(parent);
         assert!(choose(null_mut(), 11, &list));
