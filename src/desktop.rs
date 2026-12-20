@@ -10,6 +10,7 @@ use windows_sys::Win32::{
 pub const TRAY: u32 = WM_APP + 1;
 pub static TASKBAR: AtomicU32 = AtomicU32::new(0);
 pub static SIZE: AtomicI32 = AtomicI32::new(100);
+pub static PET: AtomicBool = AtomicBool::new(false);
 pub static RING: AtomicBool = AtomicBool::new(true);
 pub const DIAMETER: i32 = 54;
 static LEFT: AtomicBool = AtomicBool::new(false);
@@ -17,7 +18,12 @@ static LOCK: AtomicBool = AtomicBool::new(false);
 static Y: AtomicI32 = AtomicI32::new(500);
 static X: AtomicI32 = AtomicI32::new(0);
 thread_local! {static DRAG:Cell<Option<(i32,i32,i32,i32,bool)>>=const{Cell::new(None)};}
-fn path() -> std::path::PathBuf {
+pub fn path() -> std::path::PathBuf {
+    if cfg!(test) {
+        return std::env::current_dir()
+            .unwrap()
+            .join(format!("test-config-{}", std::process::id()));
+    }
     std::path::PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("QuotaEdge")
 }
 pub fn status(ok: bool) {
@@ -28,7 +34,17 @@ pub fn status(ok: bool) {
     );
 }
 pub fn load() {
-    RING.store(std::fs::read_to_string(path().join("shape")).ok().as_deref() != Some("bar"), Relaxed);
+    skin::load();
+    dragon::ANIMATE.store(
+        std::fs::read_to_string(path().join("motion"))
+            .ok()
+            .as_deref()
+            != Some("off"),
+        Relaxed,
+    );
+    let shape = std::fs::read_to_string(path().join("shape")).unwrap_or_default();
+    PET.store(shape == "dragon", Relaxed);
+    RING.store(shape != "bar", Relaxed);
     if let Ok(s) = std::fs::read_to_string(path().join("position")) {
         let v: Vec<i32> = s
             .split_whitespace()
@@ -74,6 +90,8 @@ pub unsafe fn position(h: HWND, tip: bool) {
     let scale = |n: i32| (n * dpi * SIZE.load(Relaxed) + 4800) / 9600;
     let (width, height) = if tip {
         (px(TIP_WIDTH), px(tip_height()))
+    } else if PET.load(Relaxed) {
+        (scale(88), scale(110))
     } else if RING.load(Relaxed) {
         (scale(DIAMETER), scale(DIAMETER))
     } else {
@@ -82,7 +100,13 @@ pub unsafe fn position(h: HWND, tip: bool) {
     let (x, center) = if tip {
         let mut bar = bounds(GetWindow(h, GW_OWNER));
         if slider::active() {
-            let extent = px(if RING.load(Relaxed) { 98 } else { 69 });
+            let extent = px(if PET.load(Relaxed) {
+                159
+            } else if RING.load(Relaxed) {
+                98
+            } else {
+                69
+            });
             bar.right = bar.left + extent;
             if !left {
                 bar.left = a.right - extent;
@@ -120,6 +144,7 @@ pub unsafe fn hide_tip(h: HWND) {
 }
 pub unsafe fn down(h: HWND) {
     if LOCK.load(Relaxed) {
+        motion::play(h, 5);
         refresh(h);
         return;
     }
@@ -133,6 +158,9 @@ pub unsafe fn motion(h: HWND, tip: HWND) {
         let p = cursor();
         if !moved && (x - p.x).abs() + (y - p.y).abs() < 5 {
             return;
+        }
+        if !moved {
+            motion::play(h, 6)
         }
         DRAG.set(Some((x, y, dx, dy, true)));
         hide_tip(h);
@@ -152,6 +180,7 @@ pub unsafe fn motion(h: HWND, tip: HWND) {
 pub unsafe fn up(h: HWND) {
     if let Some((_, _, _, _, moved)) = DRAG.take() {
         ReleaseCapture();
+        motion::play(h, if moved { 7 } else { 5 });
         if !moved {
             refresh(h);
             return;
@@ -170,7 +199,10 @@ pub unsafe fn up(h: HWND) {
     }
 }
 pub unsafe fn cancel(h: HWND) {
-    if DRAG.take().is_some() {
+    if let Some((_, _, _, _, moved)) = DRAG.take() {
+        if moved {
+            motion::play(h, 7)
+        }
         position(h, false)
     }
 }
@@ -264,6 +296,7 @@ pub unsafe fn toggle(h: HWND) {
         position(h, false);
         ShowWindow(h, SW_SHOWNOACTIVATE);
     }
+    dragon::sync(h);
 }
 pub unsafe fn menu(h: HWND) {
     hide_tip(h);
@@ -273,9 +306,20 @@ pub unsafe fn menu(h: HWND) {
     AppendMenuW(m, MF_STRING, 2, w!("打开官方用量页"));
     AppendMenuW(m, MF_SEPARATOR, 0, null());
     let ring = RING.load(Relaxed);
-    AppendMenuW(m, flag(ring), 9, w!("空心圆环"));
+    let pet = PET.load(Relaxed);
+    let skins = skin::menu(m, pet);
+    AppendMenuW(m, flag(ring && !pet), 9, w!("空心圆环"));
     AppendMenuW(m, flag(!ring), 10, w!("竖向进度条"));
     AppendMenuW(m, MF_STRING, 8, w!("悬浮窗大小…"));
+    AppendMenuW(
+        m,
+        flag(dragon::ANIMATE.load(Relaxed)),
+        25,
+        w!("序列帧与圆环动效"),
+    );
+    if motion::active() {
+        AppendMenuW(m, MF_STRING, 26, w!("预览角色的 12 组动作"));
+    }
     AppendMenuW(m, flag(LOCK.load(Relaxed)), 4, w!("锁定位置"));
     AppendMenuW(m, MF_STRING, 5, w!("回到右侧中间"));
     AppendMenuW(m, flag(startup(false)), 6, w!("开机自启"));
@@ -290,6 +334,7 @@ pub unsafe fn menu(h: HWND) {
             w!("显示悬浮窗")
         },
     );
+    update::menu(m);
     AppendMenuW(m, MF_STRING, 3, w!("退出 Quota Edge"));
     let pt = cursor();
     SetForegroundWindow(h);
@@ -312,6 +357,8 @@ pub unsafe fn menu(h: HWND) {
             Y.store(500, Relaxed);
             position(h, false);
             ShowWindow(h, SW_SHOWNOACTIVATE);
+            dragon::sync(h);
+            dragon::pulse(h, 0);
             save();
         }
         6 => {
@@ -319,12 +366,41 @@ pub unsafe fn menu(h: HWND) {
         }
         7 => toggle(h),
         8 => slider::show(h),
-        9 | 10 => {
-            RING.store(id == 9, Relaxed);
+        13 => skin::open_folder(h),
+        14 => {
+            MessageBoxW(h,w!("在皮肤文件夹中放入自己的首帧，例如 小猫.png。\n建立同名文件夹 小猫.frames，依次放入 001.png、002.png 等后续帧。\n\n重新选择这张皮肤即可循环播放，每秒约 24 帧，最多 60 帧。使用相同尺寸的透明 PNG 效果更好。"),w!("PNG 序列帧"),MB_OK);
+        }
+        25 => dragon::toggle_fx(h),
+        26 => motion::play(h, 12),
+        20 => update::check(h, true),
+        21 => update::toggle(),
+        22..=24 => skin::theme(h, id - 22),
+        9 | 10 | 11 | 12 | 100..=131 => {
+            let id = if id == 9 || id == 10 {
+                id
+            } else {
+                if !skin::choose(h, id, &skins) {
+                    return;
+                }
+                11
+            };
+            PET.store(id == 11, Relaxed);
+            RING.store(id != 10, Relaxed);
             position(h, false);
             ShowWindow(h, SW_SHOWNOACTIVATE);
+            dragon::sync(h);
+            dragon::pulse(h, 0);
             let _ = std::fs::create_dir_all(path());
-            let _ = std::fs::write(path().join("shape"), if id == 9 { "ring" } else { "bar" });
+            let _ = std::fs::write(
+                path().join("shape"),
+                if id == 11 {
+                    "dragon"
+                } else if id == 9 {
+                    "ring"
+                } else {
+                    "bar"
+                },
+            );
         }
         _ => {}
     }

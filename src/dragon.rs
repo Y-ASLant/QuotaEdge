@@ -1,0 +1,247 @@
+use super::*;
+use std::{
+    cell::{Cell, RefCell},
+    time::Instant,
+};
+type Key = (i32, i32, i32, Option<i64>, bool, bool);
+thread_local! {
+    static CACHE:RefCell<Option<(Key,Vec<u32>)>>=const{RefCell::new(None)};
+    static FX:Cell<Option<(Instant,u8)>>=const{Cell::new(None)};
+}
+pub static ANIMATE: AtomicBool = AtomicBool::new(true);
+const LENGTHS: [u64; 4] = [600, 1000, 1260, 1680];
+pub unsafe fn sync(h: HWND) {
+    KillTimer(h, 8);
+    KillTimer(h, 9);
+    KillTimer(h, 10);
+    invalidate();
+    if ANIMATE.load(Relaxed) && PET.load(Relaxed) && IsWindowVisible(h) != 0 {
+        if motion::active() {
+            motion::reset();
+            SetTimer(h, 10, 15, None);
+        }
+        SetTimer(h, 8, 8200, None);
+        if skin::sequence_len() > 0 {
+            SetTimer(h, 9, 42, None);
+        }
+    } else {
+        FX.set(None);
+        KillTimer(h, 6);
+    }
+}
+pub unsafe fn idle(h: HWND) {
+    if IsWindowVisible(h) != 0
+        && FX.get().is_none()
+        && !slider::active()
+        && !BUSY.load(Relaxed)
+        && IsWindowVisible(TIP.load(Relaxed)) == 0
+    {
+        pulse(h, 3);
+    }
+}
+pub unsafe fn toggle_fx(h: HWND) {
+    let old = ANIMATE.fetch_xor(true, Relaxed);
+    let _ = std::fs::create_dir_all(path());
+    let _ = std::fs::write(path().join("motion"), if old { "off" } else { "on" });
+    sync(h);
+    if PET.load(Relaxed) && IsWindowVisible(h) != 0 {
+        smooth::draw(h, false);
+        pulse(h, 2);
+    }
+}
+pub unsafe fn pulse(h: HWND, kind: u8) {
+    if !ANIMATE.load(Relaxed) || !PET.load(Relaxed) || IsWindowVisible(h) == 0 {
+        return;
+    }
+    if kind == 0 && FX.get().is_some_and(|(_, k)| k != 3) {
+        return;
+    }
+    FX.set(Some((Instant::now(), kind)));
+    SetTimer(h, 6, if kind == 3 { 40 } else { 32 }, None);
+}
+pub unsafe fn tick(h: HWND) {
+    let visible = PET.load(Relaxed) && IsWindowVisible(h) != 0;
+    if !visible
+        || FX.get().map_or(true, |(start, k)| {
+            start.elapsed().as_millis() >= LENGTHS[k as usize] as u128
+        })
+    {
+        KillTimer(h, 6);
+        FX.set(None);
+    }
+    if visible {
+        smooth::draw(h, false);
+    }
+}
+pub(super) fn over(bg: u32, fg: u32) -> u32 {
+    let rem = 255 - (fg >> 24);
+    if rem == 0 {
+        return fg;
+    }
+    if rem == 255 {
+        return bg;
+    }
+    let c = |s: u32| ((((bg >> s) & 255) * rem + 127) / 255 + ((fg >> s) & 255)).min(255) << s;
+    c(24) | c(16) | c(8) | c(0)
+}
+fn portrait(n: Option<i64>) -> &'static [u8] {
+    match n {
+        Some(60..) => motion::sprite(24),
+        Some(..=19) => motion::sprite(60),
+        _ => motion::sprite(48),
+    }
+}
+unsafe fn base(dc: HDC, (w, h, dpi, _n, _, _): Key) -> Vec<u32> {
+    let mut dst = vec![0; (w * h) as usize];
+    let d = (DIAMETER * dpi + 48) / 96;
+    if d < 1 || d > w || d > h {
+        return dst;
+    }
+    let ring = smooth::pixels(dc, d, d, dpi, false);
+    for (y, row) in ring.chunks_exact(d as usize).enumerate() {
+        let i = ((h - d) * w + (w - d) / 2) as usize + y * w as usize;
+        dst[i..i + row.len()].copy_from_slice(row);
+    }
+    dst
+}
+fn paint(dst: &mut [u32], w: i32, h: i32, n: Option<i64>) {
+    let custom = skin::picture();
+    let (art, aw, ah, dy) = if custom.is_none() && ANIMATE.load(Relaxed) {
+        let (a, d) = motion::pose();
+        (a, 288, 204, d)
+    } else {
+        (
+            custom.as_deref().unwrap_or_else(|| portrait(n)),
+            288,
+            204,
+            0,
+        )
+    };
+    let ph = (w * 204 / 288).min(h).max(1);
+    // Average premultiplied samples within each destination pixel.
+    let shift = dy * ph / ah;
+    for y in 0..ph {
+        let top = (y * 256 + shift) * ah / ph;
+        let bottom = ((y + 1) * 256 + shift) * ah / ph;
+        if top >= ah * 256 {
+            break;
+        }
+        for x in 0..w {
+            let mut channels = [0u32; 4];
+            let mut count = 0;
+            for v in top / 256..((bottom + 255) / 256).min(ah) {
+                let weight = (bottom.min((v + 1) * 256) - top.max(v * 256)) as u32;
+                for u in x * aw / w..((x + 1) * aw / w).max(x * aw / w + 1) {
+                    let off = ((v * aw + u) * 4) as usize;
+                    for k in 0..4 {
+                        channels[k] += weight * art[off + k] as u32;
+                    }
+                    count += weight;
+                }
+            }
+            let p = u32::from_le_bytes(channels.map(|v| ((v + count / 2) / count) as u8));
+            let i = (y * w + x) as usize;
+            dst[i] = over(dst[i], p);
+        }
+    }
+}
+pub fn invalidate() {
+    CACHE.with(|c| *c.borrow_mut() = None);
+}
+pub unsafe fn compose(dc: HDC, w: i32, h: i32, dpi: i32) -> Vec<u32> {
+    let data = DATA.lock().unwrap();
+    let failed = FAILED.load(Relaxed)
+        || data
+            .as_ref()
+            .is_some_and(|v| now() - v.updated > 600 || v.reset <= now());
+    let n = data.as_ref().filter(|_| !failed).map(|v| v.pct);
+    drop(data);
+    let key = (w, h, dpi, n, failed, LIGHT.load(Relaxed));
+    let mut out = CACHE.with(|cache| {
+        let mut slot = cache.borrow_mut();
+        if slot.as_ref().map(|v| v.0) != Some(key) {
+            *slot = Some((key, base(dc, key)))
+        }
+        slot.as_ref().unwrap().1.clone()
+    });
+    paint(&mut out, w, h, n);
+    if let Some((start, k)) = FX.get() {
+        let t = (start.elapsed().as_secs_f32() / (LENGTHS[k as usize] as f32 / 1000.)).min(1.);
+        let d = ((DIAMETER * dpi + 48) / 96) as f32;
+        let strength = (t * std::f32::consts::PI).sin().max(0.);
+        let angle = t * std::f32::consts::TAU;
+        let (sx, sy) = angle.sin_cos();
+        let color = n.map_or(0xb398ff, |v| quota_color(v as i32));
+        if k == 3 || k == 1 {
+            glints::draw(&mut out, w, h, d, k, t, color);
+            return out;
+        }
+        for y in (h - d as i32 - 2).max(0)..h {
+            for x in 0..w {
+                let dx = (x as f32 + 0.5 - w as f32 / 2.) / d;
+                let dy = (y as f32 + 0.5 - h as f32) / d + 0.5;
+                let r = (dx * dx + dy * dy).sqrt();
+                if r < 0.31 || r > 0.6 {
+                    continue;
+                }
+                let dist = match k {
+                    1 => ((dx - 0.42 * sx).powi(2) + (dy + 0.42 * sy).powi(2)).sqrt(),
+                    2 => (r - 0.36 - 0.22 * t).abs() * 1.6,
+                    _ => (r - 0.42).abs(),
+                };
+                let a =
+                    (255. * strength * (1. - dist / 0.12).max(0.) * if k == 0 { 0.62 } else { 1. })
+                        as u32;
+                if a == 0 {
+                    continue;
+                }
+                let ch = |s: u32| (((((color >> s) & 255) + 255) * a + 255) / 510) << s;
+                let i = (y * w + x) as usize;
+                out[i] = over(out[i], a << 24 | ch(16) | ch(8) | ch(0));
+            }
+        }
+        glints::draw(&mut out, w, h, d, k, t, color);
+    }
+    out
+}
+#[test]
+#[ignore]
+fn dragon_preview() {
+    unsafe {
+        let dc = CreateCompatibleDC(null_mut());
+        RING.store(true, Relaxed);
+        for (i, pct) in [86, 42, 8, 100, 60, 59, 20, 19, 0].into_iter().enumerate() {
+            *DATA.lock().unwrap() = Some(Usage {
+                pct,
+                reset: now() + 7200,
+                credits: String::new(),
+                cards: String::new(),
+                short: None,
+                updated: now(),
+            });
+            LIGHT.store(i >= 3, Relaxed);
+            let v = compose(dc, 176, 220, 192);
+            assert_eq!(v[0], 0);
+            assert!(v[66 * 176 + 88] >> 24 > 220);
+            assert_eq!(v, compose(dc, 176, 220, 192));
+            if i < 3 {
+                std::fs::write(
+                    format!("demo{i}.bin"),
+                    v.iter().flat_map(|p| p.to_le_bytes()).collect::<Vec<_>>(),
+                )
+                .unwrap();
+            }
+            for k in 0..4 {
+                FX.set(Some((
+                    Instant::now() - std::time::Duration::from_millis(245),
+                    k,
+                )));
+                assert_ne!(v, compose(dc, 176, 220, 192));
+            }
+            FX.set(None);
+        }
+        *DATA.lock().unwrap() = None;
+        LIGHT.store(false, Relaxed);
+        DeleteDC(dc);
+    }
+}

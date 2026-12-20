@@ -6,3 +6,6 @@
 *.log
 *.pdb
 *.bgra
+
+demo*.bin
+/test-config-*/

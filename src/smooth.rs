@@ -43,7 +43,13 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
             .map_or(pal.dim, |a| display_color(a.pct as i32))
     };
     let ring = !detail && RING.load(Relaxed);
-    let fraction = if failed { 0.0 } else { state.as_ref().map_or(0.0, |a| a.pct.clamp(0,100) as f32 / 100.0) };
+    let fraction = if failed {
+        0.0
+    } else {
+        state
+            .as_ref()
+            .map_or(0.0, |a| a.pct.clamp(0, 100) as f32 / 100.0)
+    };
     drop(state);
     let radius = w as f32 * 0.42;
     let stroke = w as f32 * 0.043;
@@ -88,20 +94,31 @@ pub unsafe fn pixels(dc: HDC, width: i32, height: i32, dpi: i32, detail: bool) -
                         continue;
                     }
                     // No opaque panel. The glyph has a narrow contrast keyline.
-                    let (rgb, a) = if ring && p == 0 && d as f32 > 4.0 * (radius - stroke - step as f32).powi(2) {
+                    let (rgb, a) = if ring
+                        && p == 0
+                        && d as f32 > 4.0 * (radius - stroke - step as f32).powi(2)
+                    {
                         let x = dx as f32 * 0.5;
                         let y = dy as f32 * 0.5;
                         let dist = ((d as f32).sqrt() * 0.5 - radius).abs();
-                        if dist > stroke + step as f32 { continue; }
+                        if dist > stroke + step as f32 {
+                            continue;
+                        }
                         if dist > stroke {
                             (halo, 130)
                         } else {
                             // Clockwise from noon, with circular end caps.
-                            let cap = |x:f32,y:f32| x*x + y*y <= stroke*stroke;
-                            let filled = fraction > 0.0 && (fraction >= 1.0
-                                || x.atan2(-y).rem_euclid(std::f32::consts::TAU) <= sweep
-                                || cap(x,y+radius) || cap(x-radius*sin,y+radius*cos));
-                            if filled { (accent,255) } else { (track,155) }
+                            let cap = |x: f32, y: f32| x * x + y * y <= stroke * stroke;
+                            let filled = fraction > 0.0
+                                && (fraction >= 1.0
+                                    || x.atan2(-y).rem_euclid(std::f32::consts::TAU) <= sweep
+                                    || cap(x, y + radius)
+                                    || cap(x - radius * sin, y + radius * cos));
+                            if filled {
+                                (accent, 255)
+                            } else {
+                                (track, 155)
+                            }
                         }
                     } else if p & 255 != 0 {
                         let shine = (((h - v) * 17) / h) as u32;
@@ -166,7 +183,11 @@ pub unsafe fn draw(h: HWND, detail: bool) -> bool {
         (dpi * SIZE.load(Relaxed) + 50) / 100
     };
     let dc = CreateCompatibleDC(null_mut());
-    let pixels = pixels(dc, dims.cx, dims.cy, dpi, detail);
+    let pixels = if !detail && PET.load(Relaxed) {
+        dragon::compose(dc, dims.cx, dims.cy, dpi)
+    } else {
+        pixels(dc, dims.cx, dims.cy, dpi, detail)
+    };
     let mut info: BITMAPINFO = zeroed();
     info.bmiHeader = BITMAPINFOHEADER {
         biSize: 40,

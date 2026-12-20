@@ -2,8 +2,13 @@
 mod badge;
 mod data;
 mod desktop;
+mod dragon;
+mod glints;
+mod motion;
+mod skin;
 mod slider;
 mod smooth;
+mod update;
 use desktop::*;
 use windows_sys::Win32::UI::Shell::{NIM_ADD, NIM_DELETE, NIM_MODIFY};
 #[test]
@@ -31,11 +36,11 @@ fn render_examples() {
                 let ring = smooth::pixels(dc, 108, 108, 192, false);
                 assert_eq!(ring[0], 0);
                 assert_eq!(ring[54] >> 24, 0);
-                assert_eq!(ring[54*108+54] >> 24 > 0, true);
-                assert_eq!(ring[8*108+54] >> 24 == 255, pct > 0);
-                assert_eq!(ring[54*108+99] >> 24 == 255, pct >= 25);
-                let bytes:Vec<u8> = ring.iter().flat_map(|p| p.to_le_bytes()).collect();
-                std::fs::write(format!("ring-{light}-{pct}.bgra"),bytes).unwrap();
+                assert_eq!(ring[54 * 108 + 54] >> 24 > 0, true);
+                assert_eq!(ring[8 * 108 + 54] >> 24 == 255, pct > 0);
+                assert_eq!(ring[54 * 108 + 99] >> 24 == 255, pct >= 25);
+                let bytes: Vec<u8> = ring.iter().flat_map(|p| p.to_le_bytes()).collect();
+                std::fs::write(format!("ring-{light}-{pct}.bgra"), bytes).unwrap();
                 RING.store(false, Relaxed);
                 let pix = smooth::pixels(dc, 152, 392, 384, false);
                 assert_eq!(pix[0], 0);
@@ -230,65 +235,13 @@ unsafe fn sync_theme() {
         SYSTEM_LIGHT.store(value != 0, Relaxed);
     }
 }
-fn light_color(percent: i32) -> u32 {
-    interpolate(
-        percent,
-        &[
-            (0, 0xaf1029),
-            (10, 0xbe2827),
-            (25, 0xb34400),
-            (50, 0x896000),
-            (75, 0x447309),
-            (100, 0x007447),
-        ],
-    )
-}
+mod colors;
+use colors::{light_color, quota_color};
 fn display_color(percent: i32) -> u32 {
     if LIGHT.load(Relaxed) {
         light_color(percent)
     } else {
         quota_color(percent)
-    }
-}
-fn quota_color(percent: i32) -> u32 {
-    const STOPS: [(i32, u32); 6] = [
-        (0, 0xff525e),
-        (10, 0xff6961),
-        (25, 0xff9d48),
-        (50, 0xffd95a),
-        (75, 0xade568),
-        (100, 0x50dc8c),
-    ];
-    interpolate(percent, &STOPS)
-}
-fn interpolate(percent: i32, stops: &[(i32, u32); 6]) -> u32 {
-    let p = percent.clamp(0, 100);
-    for pair in stops.windows(2) {
-        let (lo, a) = pair[0];
-        let (hi, b) = pair[1];
-        if p <= hi {
-            let channel = |shift: u32| {
-                let start = ((a >> shift) & 255) as i32;
-                let end = ((b >> shift) & 255) as i32;
-                (((start * (hi - p) + end * (p - lo) + (hi - lo) / 2) / (hi - lo)) as u32) << shift
-            };
-            return channel(16) | channel(8) | channel(0);
-        }
-    }
-    stops[5].1
-}
-#[test]
-fn remaining_color_scale() {
-    assert_eq!(quota_color(100), 0x50dc8c);
-    assert_eq!(quota_color(50), 0xffd95a);
-    assert_eq!(quota_color(10), 0xff6961);
-    assert_eq!(quota_color(0), 0xff525e);
-    for p in 1..=100 {
-        let (a, b) = (quota_color(p - 1), quota_color(p));
-        assert_ne!(a, b);
-        for shift in [0, 8, 16] {
-            assert!(((a >> shift) & 255u32).abs_diff((b >> shift) & 255u32) <= 5);
-        }
     }
 }
 fn color(c: u32) -> u32 {
@@ -298,6 +251,9 @@ fn refresh(h: HWND) {
     if BUSY.swap(true, Relaxed) {
         return;
     }
+    unsafe {
+        dragon::pulse(h, 1);
+    }
     let handle = h as usize;
     thread::spawn(move || {
         let value = data::read().or_else(|| {
@@ -306,12 +262,15 @@ fn refresh(h: HWND) {
         });
         desktop::status(value.is_some());
         FAILED.store(value.is_none(), Relaxed);
-        if value.is_some() {
-            *DATA.lock().unwrap() = value
+        let mut recovered = false;
+        if let Some(new) = value {
+            let mut last = DATA.lock().unwrap();
+            recovered = last.as_ref().is_some_and(|old| new.pct > old.pct);
+            *last = Some(new);
         }
         BUSY.store(false, Relaxed);
         unsafe {
-            PostMessageW(handle as HWND, WM_APP, 0, 0);
+            PostMessageW(handle as HWND, WM_APP, recovered as usize, 0);
         }
     });
 }
@@ -435,8 +394,16 @@ impl Canvas {
         if !open {
             if RING.load(Relaxed) {
                 self.rect(0, 0, 60, 60, 0, 0);
-                self.text(0, DIAMETER / 2 - 12, DIAMETER, if pct == 100 { 13 } else { 15 },
-                    700, 0xff0000, DT_CENTER, if failed { "—" } else { &label });
+                self.text(
+                    0,
+                    DIAMETER / 2 - 12,
+                    DIAMETER,
+                    if pct == 100 { 13 } else { 15 },
+                    700,
+                    0xff0000,
+                    DT_CENTER,
+                    if failed { "—" } else { &label },
+                );
                 return;
             }
             // The red channel is the text mask. Green marks the rail and blue the fill.
@@ -551,6 +518,8 @@ unsafe fn reveal(bar: HWND, tip: HWND) {
         layout(tip, true);
         ShowWindow(tip, SW_SHOWNOACTIVATE);
         SetTimer(bar, 2, 240, None);
+        motion::play(bar, 4);
+        dragon::pulse(bar, 0);
     }
 }
 unsafe fn dismiss_if_outside(bar: HWND, tip: HWND, pt: POINT) {
@@ -611,6 +580,25 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         }
         WM_LBUTTONUP if !open => up(h),
         WM_CAPTURECHANGED if !open => cancel(h),
+        update::NOTIFY => update::finish(bar),
+        WM_TIMER if wp == 10 => motion::tick(bar),
+        WM_TIMER if wp == 9 => {
+            if PET.load(Relaxed)
+                && dragon::ANIMATE.load(Relaxed)
+                && skin::sequence_len() > 0
+                && IsWindowVisible(bar) != 0
+            {
+                skin::advance();
+                smooth::draw(bar, false);
+            }
+        }
+        WM_TIMER if wp == 8 => dragon::idle(bar),
+        WM_TIMER if wp == 7 => {
+            KillTimer(bar, 7);
+            SetTimer(bar, 7, 6 * 60 * 60 * 1000, None);
+            update::check(bar, false);
+        }
+        WM_TIMER if wp == 6 => dragon::tick(bar),
         WM_TIMER if wp == 5 => slider::dismiss(h, tip),
         WM_TIMER if wp == 4 => hover(h, tip),
         TRAY => match lp as u32 {
@@ -628,6 +616,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         }
         WM_TIMER if wp == 1 => refresh(h),
         WM_TIMER | WM_APP => {
+            if msg == WM_APP && wp == 1 {
+                motion::play(bar, 11);
+                dragon::pulse(bar, 2);
+            }
             if !tray(bar, NIM_MODIFY) {
                 tray(bar, NIM_ADD);
             }
@@ -733,6 +725,8 @@ fn main() {
         TASKBAR.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         tray(h, NIM_ADD);
         SetTimer(h, 1, 300000, None);
+        dragon::sync(h);
+        SetTimer(h, 7, 18000, None);
         SetTimer(h, 3, 60000, None);
         refresh(h);
         let mut m = zeroed();
@@ -798,10 +792,28 @@ fn hover_windows() {
             let b = bounds(bar);
             assert_eq!(b.right - b.left, b.bottom - b.top);
             assert!(smooth::draw(bar, false));
-            reveal(bar,tip);
+            reveal(bar, tip);
             assert!(bounds(tip).right < b.left);
             hide_tip(bar);
         }
+        PET.store(true, Relaxed);
+        for scale in [70, 121, 180] {
+            SIZE.store(scale, Relaxed);
+            position(bar, false);
+            assert!(smooth::draw(bar, false));
+            reveal(bar, tip);
+            assert!(bounds(tip).right < bounds(bar).left);
+            hide_tip(bar);
+            slider::show(bar);
+            assert!(bounds(tip).right < bounds(bar).left);
+            hide_tip(bar);
+            for k in 0..3 {
+                dragon::pulse(bar, k);
+                dragon::tick(bar);
+            }
+        }
+        PET.store(false, Relaxed);
+        dragon::tick(bar);
         SIZE.store(100, Relaxed);
         DestroyWindow(bar);
     }
