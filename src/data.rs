@@ -11,7 +11,7 @@ pub struct Usage {
     pub pct: i64,
     pub reset: i64,
     pub credits: String,
-    pub cards: String,
+    pub cards: Cards,
     pub short: Option<i64>,
     pub updated: i64,
 }
@@ -23,6 +23,129 @@ pub fn now() -> i64 {
 }
 fn left(v: &Value) -> Option<i64> {
     Some((100. - v["usedPercent"].as_f64()?).clamp(0., 100.).round() as i64)
+}
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Expiry {
+    Timed(i64),
+    Unlimited,
+    Unknown,
+}
+#[derive(Debug, Default)]
+pub struct Cards {
+    count: Option<u64>,
+    deadlines: Vec<i64>,
+    permanent: u64,
+}
+#[derive(Debug, PartialEq)]
+pub struct CardView {
+    pub count: Option<u64>,
+    pub next: Option<Expiry>,
+    pub partial: bool,
+}
+impl Cards {
+    pub fn read(summary: &Value, at: i64) -> Self {
+        let mut cards = Self {
+            count: summary["availableCount"].as_u64(),
+            ..Self::default()
+        };
+        if cards.count.unwrap_or(0) == 0 {
+            return cards;
+        }
+        for row in summary["credits"].as_array().into_iter().flatten() {
+            if row["status"] != "available" {
+                continue;
+            }
+            match row.get("expiresAt") {
+                Some(Value::Null) => cards.permanent += 1,
+                Some(v) => {
+                    if let Some(t) = v.as_i64().filter(|t| *t > at) {
+                        cards.deadlines.push(t)
+                    }
+                }
+                None => {}
+            }
+        }
+        cards.deadlines.sort_unstable();
+        cards
+    }
+    // The service can return fewer details than availableCount. Keep only
+    // timestamps and counts so an open popup can advance without another query.
+    pub fn view(&self, at: i64) -> CardView {
+        let elapsed = self.deadlines.partition_point(|&t| t <= at);
+        let count = self.count.map(|n| n.saturating_sub(elapsed as u64));
+        let partial = self.count.unwrap_or(0) > self.deadlines.len() as u64 + self.permanent;
+        let next = match count {
+            None | Some(0) => None,
+            _ => Some(match self.deadlines.get(elapsed) {
+                Some(&t) => Expiry::Timed(t),
+                None if partial => Expiry::Unknown,
+                None => Expiry::Unlimited,
+            }),
+        };
+        CardView {
+            count,
+            next,
+            partial,
+        }
+    }
+}
+#[test]
+fn card_expiry_rollover() {
+    use serde_json::json;
+    let cards = Cards::read(
+        &json!({"availableCount":4,"credits":[
+            {"status":"redeemed","expiresAt":11},
+            {"status":"available","expiresAt":5},
+            {"status":"available","expiresAt":40},
+            {"status":"available","expiresAt":20},
+            {"status":"available","expiresAt":20},
+            {"status":"available","expiresAt":null}
+        ]}),
+        10,
+    );
+    assert_eq!(
+        cards.view(10),
+        CardView {
+            count: Some(4),
+            next: Some(Expiry::Timed(20)),
+            partial: false
+        }
+    );
+    assert_eq!(
+        cards.view(20),
+        CardView {
+            count: Some(2),
+            next: Some(Expiry::Timed(40)),
+            partial: false
+        }
+    );
+    assert_eq!(
+        cards.view(40),
+        CardView {
+            count: Some(1),
+            next: Some(Expiry::Unlimited),
+            partial: false
+        }
+    );
+}
+#[test]
+fn card_expiry_partial() {
+    use serde_json::json;
+    let c = Cards::read(
+        &json!({"availableCount":2,"credits":[{"status":"available","expiresAt":30}]}),
+        10,
+    );
+    assert!(c.view(10).partial);
+    assert_eq!(c.view(10).next, Some(Expiry::Timed(30)));
+    assert_eq!(c.view(30).next, Some(Expiry::Unknown));
+    assert_eq!(
+        Cards::read(&json!({"availableCount":0}), 10).view(10).next,
+        None
+    );
+    assert_eq!(
+        Cards::read(&json!({"availableCount":1}), 10).view(10).next,
+        Some(Expiry::Unknown)
+    );
 }
 fn parse(r: Value) -> Option<Usage> {
     let b = r
@@ -41,17 +164,15 @@ fn parse(r: Value) -> Option<Usage> {
     } else {
         c["balance"].as_str().unwrap_or("—").to_string()
     };
-    let cards = r["rateLimitResetCredits"]["availableCount"]
-        .as_u64()
-        .map(|n| format!("{n} 张"))
-        .unwrap_or("—".into());
+    let updated = now();
+    let cards = Cards::read(&r["rateLimitResetCredits"], updated);
     Some(Usage {
         pct: left(w)?,
         reset: w["resetsAt"].as_i64()?,
         credits,
         cards,
         short: window(300).and_then(left),
-        updated: now(),
+        updated,
     })
 }
 fn protocol(mut input: impl Write, output: impl std::io::Read) -> Option<Usage> {
@@ -164,7 +285,7 @@ fn supports_week_in_either_slot() {
         let u = parse(v).unwrap();
         assert_eq!(u.pct, 11);
         assert!(u.short.is_none());
-        assert_eq!(u.cards, "—");
+        assert_eq!(u.cards.view(now()).count, None);
     }
     assert!(parse(Value::Null).is_none());
 }

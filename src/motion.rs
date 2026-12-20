@@ -303,7 +303,7 @@ fn gallery() {
                 updated: now(),
                 short: None,
                 credits: String::new(),
-                cards: String::new(),
+                cards: Default::default(),
             });
             clips.push(
                 (0..LEN[a])

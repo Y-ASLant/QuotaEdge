@@ -21,7 +21,14 @@ fn render_examples() {
             pct: 68,
             reset: now() + 2 * 86400 + 3 * 3600 + 12 * 60,
             credits: "0".into(),
-            cards: "1 张".into(),
+            cards: data::Cards::read(
+                &serde_json::json!({"availableCount":3,"credits":[
+                   {"status":"available","expiresAt":now()+928720},
+                   {"status":"available","expiresAt":now()+528720},
+                   {"status":"available","expiresAt":now()+628720}
+                ]}),
+                now(),
+            ),
             short: None,
             updated: now(),
         };
@@ -155,17 +162,19 @@ fn tip_height() -> i32 {
     if slider::active() {
         return 40;
     }
-    if DATA
-        .lock()
-        .unwrap()
-        .as_ref()
-        .is_some_and(|u| u.short.is_some())
-    {
-        168
-    } else {
-        146
-    }
+    detail_height(DATA.lock().unwrap().as_ref())
 }
+fn detail_height(u: Option<&Usage>) -> i32 {
+    146 + u.map_or(0, |a| {
+        22 * a.short.is_some() as i32
+            + match a.cards.view(now()).next {
+                Some(data::Expiry::Timed(_)) => 50,
+                Some(_) => 28,
+                None => 0,
+            }
+    })
+}
+thread_local! {static NEXT_EXPIRY:std::cell::Cell<Option<i64>>=const{std::cell::Cell::new(None)};}
 static SYSTEM_LIGHT: AtomicBool = AtomicBool::new(false);
 static LIGHT: AtomicBool = AtomicBool::new(false);
 struct Palette {
@@ -427,31 +436,10 @@ impl Canvas {
             }
             return;
         }
-        self.rect(0, 0, 300, 214, 0, pal.bg);
-        self.rect(
-            0,
-            0,
-            TIP_WIDTH,
-            if u.is_some_and(|a| a.short.is_some()) {
-                168
-            } else {
-                146
-            },
-            22,
-            pal.border,
-        );
-        self.rect(
-            1,
-            1,
-            TIP_WIDTH - 2,
-            if u.is_some_and(|a| a.short.is_some()) {
-                166
-            } else {
-                144
-            },
-            20,
-            pal.bg,
-        );
+        self.rect(0, 0, 300, detail_height(u), 0, pal.bg);
+        NEXT_EXPIRY.set(None);
+        self.rect(0, 0, TIP_WIDTH, detail_height(u), 22, pal.border);
+        self.rect(1, 1, TIP_WIDTH - 2, detail_height(u) - 2, 20, pal.bg);
         self.rect(14, 16, 7, 7, 7, accent);
         self.text(28, 7, 126, 14, 600, pal.ink, 0, "Codex 周额度");
         self.text(156, 7, 64, 18, 650, accent, DT_RIGHT, &label);
@@ -471,8 +459,37 @@ impl Canvas {
             if let Some(v) = a.short {
                 row(106, "5 小时剩余", &format!("{v}%"))
             }
-            let y = if a.short.is_some() { 133 } else { 111 };
+            let mut y = if a.short.is_some() { 133 } else { 111 };
+            let cards = a.cards.view(now());
             self.rect(14, y, 206, 1, 0, pal.line);
+            if let Some(exp) = cards.next {
+                let title = if cards.partial && matches!(exp, data::Expiry::Timed(_)) {
+                    "已知最早到期"
+                } else if cards.count.unwrap_or(0) > 1 {
+                    "最早到期"
+                } else {
+                    "重置卡到期"
+                };
+                match exp {
+                    data::Expiry::Timed(t) => {
+                        NEXT_EXPIRY.set(Some(t));
+                        row(y + 3, title, &local(t));
+                        row(y + 25, "到期倒计时", &eta(t));
+                        y += 50;
+                    }
+                    data::Expiry::Unlimited => {
+                        row(y + 3, "重置卡有效期", "长期有效");
+                        y += 28;
+                    }
+                    data::Expiry::Unknown => {
+                        row(y + 3, "重置卡到期", "暂无时间信息");
+                        y += 28;
+                    }
+                }
+            }
+            let count = cards
+                .count
+                .map_or_else(|| "—".to_string(), |n| format!("{n} 张"));
             self.rect(11, y + 5, 88, 24, 12, pal.chip);
             self.text(
                 19,
@@ -482,7 +499,7 @@ impl Canvas {
                 500,
                 pal.ink,
                 0,
-                &format!("重置卡   {}", a.cards),
+                &format!("重置卡   {count}"),
             );
             self.text(128, y + 5, 92, 12, 500, pal.link, DT_RIGHT, "打开用量页  ↗");
         } else {
@@ -613,6 +630,12 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             let mut pt = zeroed();
             GetCursorPos(&mut pt);
             dismiss_if_outside(h, tip, pt);
+            if NEXT_EXPIRY.get().is_some_and(|t| t <= now())
+                && IsWindowVisible(tip) != 0
+                && !slider::active()
+            {
+                layout(tip, true);
+            }
         }
         WM_TIMER if wp == 1 => refresh(h),
         WM_TIMER | WM_APP => {

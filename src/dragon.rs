@@ -219,7 +219,7 @@ fn dragon_preview() {
                 pct,
                 reset: now() + 7200,
                 credits: String::new(),
-                cards: String::new(),
+                cards: Default::default(),
                 short: None,
                 updated: now(),
             });
