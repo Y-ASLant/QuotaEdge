@@ -98,6 +98,9 @@ unsafe fn base(dc: HDC, (w, h, dpi, view, _): Key) -> Vec<u32> {
         return dst;
     }
     let ring = smooth::render_pixels(dc, d, d, dpi, Some(view), |c| c.render(Some(view)));
+    if ring.is_empty() {
+        return Vec::new();
+    }
     for (y, row) in ring.chunks_exact(d as usize).enumerate() {
         let i = ((h - d) * w + (w - d) / 2) as usize + y * w as usize;
         dst[i..i + row.len()].copy_from_slice(row);
@@ -163,6 +166,11 @@ pub unsafe fn compose(dc: HDC, w: i32, h: i32, dpi: i32) -> Vec<u32> {
         }
         slot.as_ref().unwrap().1.clone()
     });
+    if out.is_empty() {
+        // Never cache a missing gauge after a transient bitmap allocation failure.
+        invalidate();
+        return out;
+    }
     paint(&mut out, w, h, n);
     if let Some((start, k)) = FX.get() {
         let t = (start.elapsed().as_secs_f32() / (LENGTHS[k as usize] as f32 / 1000.)).min(1.);

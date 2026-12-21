@@ -159,7 +159,14 @@ use windows_sys::{
     Win32::{
         Foundation::*,
         Graphics::Gdi::*,
-        System::{LibraryLoader::GetModuleHandleW, Time::*},
+        System::{
+            LibraryLoader::GetModuleHandleW,
+            RemoteDesktop::{
+                WTSRegisterSessionNotification, WTSUnRegisterSessionNotification,
+                NOTIFY_FOR_THIS_SESSION,
+            },
+            Time::*,
+        },
         UI::{HiDpi::*, Shell::ShellExecuteW, WindowsAndMessaging::*},
     },
 };
@@ -168,6 +175,7 @@ static BUSY: AtomicBool = AtomicBool::new(false);
 static FAILED: AtomicBool = AtomicBool::new(false);
 use std::sync::atomic::AtomicPtr;
 static TIP: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
+static SESSION_NOTIFICATIONS: AtomicBool = AtomicBool::new(false);
 const TIP_WIDTH: i32 = 234;
 const RESUME_TIMER: usize = 13;
 const RESET_TIMER: usize = 14;
@@ -653,6 +661,7 @@ unsafe fn layout(h: HWND, tip: bool) {
 }
 unsafe fn reveal(bar: HWND, tip: HWND) {
     if !tip.is_null() && IsWindowVisible(tip) == 0 {
+        position(bar, false);
         layout(tip, true);
         ShowWindow(tip, SW_SHOWNOACTIVATE);
         SetTimer(bar, 2, 240, None);
@@ -710,7 +719,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             slider::handle(bar, h, msg, lp)
         }
         WM_MOUSEMOVE if !open => motion(h, tip),
-        WM_LBUTTONDBLCLK if !open => overview::show(bar),
+        WM_LBUTTONDBLCLK if !open => {
+            position(bar, false);
+            overview::show(bar);
+        }
         WM_LBUTTONDOWN if !open => {
             if slider::active() {
                 hide_tip(h);
@@ -765,6 +777,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         },
         n if !open && n != 0 && n == TASKBAR.load(Relaxed) => {
             tray(h, NIM_ADD);
+            schedule_restore(h);
         }
         WM_TIMER if wp == 2 => {
             let mut pt = zeroed();
@@ -780,9 +793,38 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         WM_POWERBROADCAST if !open && wp == PBT_APMRESUMEAUTOMATIC as usize => {
             intel::interrupted();
             redeem::disarm();
+            schedule_restore(bar);
             SetTimer(bar, RESUME_TIMER, 3000, None);
             return 1;
         }
+        WM_POWERBROADCAST
+            if !open && matches!(wp as u32, PBT_APMRESUMESUSPEND | PBT_APMRESUMECRITICAL) =>
+        {
+            schedule_restore(bar);
+            return 1;
+        }
+        WM_WTSSESSION_CHANGE
+            if !open
+                && matches!(
+                    wp as u32,
+                    WTS_SESSION_UNLOCK | WTS_CONSOLE_CONNECT | WTS_REMOTE_CONNECT
+                ) =>
+        {
+            schedule_restore(bar)
+        }
+        WM_DPICHANGED | WM_DWMCOMPOSITIONCHANGED if !open => schedule_restore(bar),
+        WM_SHOWWINDOW if !open && wp != 0 && lp != 0 => {
+            schedule_restore(bar);
+            return DefWindowProcW(h, msg, wp, lp);
+        }
+        WM_WINDOWPOSCHANGED if !open => {
+            if IsWindowVisible(h) != 0 && GetWindowLongW(h, GWL_EXSTYLE) as u32 & WS_EX_TOPMOST == 0
+            {
+                schedule_restore(h);
+            }
+            return DefWindowProcW(h, msg, wp, lp);
+        }
+        WM_TIMER if wp == RESTORE_TIMER => restore_display(bar, tip),
         WM_TIMER if wp == RESUME_TIMER => {
             KillTimer(bar, RESUME_TIMER);
             redeem::tick(bar);
@@ -836,6 +878,10 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         {
             sync_theme();
             tray(h, NIM_MODIFY);
+            if msg == WM_DISPLAYCHANGE {
+                schedule_restore(h);
+                return 0;
+            }
             layout(h, false);
             if IsWindowVisible(tip) != 0 {
                 layout(tip, true);
@@ -864,6 +910,9 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             }
         }
         WM_DESTROY if !open => {
+            if SESSION_NOTIFICATIONS.swap(false, Relaxed) {
+                WTSUnRegisterSessionNotification(h);
+            }
             overview::close();
             tray(h, NIM_DELETE);
             PostQuitMessage(0)
@@ -940,6 +989,10 @@ fn main() {
         load();
         intel::init();
         let Some((h, _)) = create_pair() else { return };
+        SESSION_NOTIFICATIONS.store(
+            WTSRegisterSessionNotification(h, NOTIFY_FOR_THIS_SESSION) != 0,
+            Relaxed,
+        );
         TASKBAR.store(RegisterWindowMessageW(w!("TaskbarCreated")), Relaxed);
         tray(h, NIM_ADD);
         watch::init(h);
@@ -956,6 +1009,8 @@ fn main() {
         }
     }
 }
+#[cfg(test)]
+mod display_tests;
 #[test]
 #[ignore]
 fn hover_windows() {

@@ -325,7 +325,28 @@ impl Gauge {
                 || cap(x - self.tip.0, y - self.tip.1))
     }
 }
+thread_local! {
+    static LAST_FAILURE: std::cell::Cell<Option<std::time::Instant>> = const { std::cell::Cell::new(None) };
+}
 pub unsafe fn draw(h: HWND, detail: bool) -> bool {
+    // While the desktop is unavailable, don't reset the layer at animation speed.
+    if !detail
+        && LAST_FAILURE
+            .get()
+            .is_some_and(|t| t.elapsed().as_millis() < 300)
+    {
+        return false;
+    }
+    let ok = draw_frame(h, detail);
+    if !detail {
+        LAST_FAILURE.set((!ok).then(std::time::Instant::now));
+        if !ok && IsWindow(h) != 0 {
+            schedule_restore(h);
+        }
+    }
+    ok
+}
+unsafe fn draw_frame(h: HWND, detail: bool) -> bool {
     let rect = bounds(h);
     let dims = Dimensions {
         cx: rect.right - rect.left,
@@ -341,6 +362,9 @@ pub unsafe fn draw(h: HWND, detail: bool) -> bool {
         (dpi * SIZE.load(Relaxed) + 50) / 100
     };
     let dc = CreateCompatibleDC(null_mut());
+    if dc.is_null() {
+        return false;
+    }
     let pixels = if !detail && PET.load(Relaxed) {
         dragon::compose(dc, dims.cx, dims.cy, dpi)
     } else {
@@ -351,7 +375,7 @@ pub unsafe fn draw(h: HWND, detail: bool) -> bool {
     ok
 }
 pub(super) unsafe fn present(h: HWND, dc: HDC, dims: Dimensions, pixels: &[u32]) -> bool {
-    if pixels.len() != (dims.cx * dims.cy) as usize {
+    if dc.is_null() || pixels.is_empty() || pixels.len() != (dims.cx * dims.cy) as usize {
         return false;
     }
     let mut info: BITMAPINFO = zeroed();
@@ -366,28 +390,60 @@ pub(super) unsafe fn present(h: HWND, dc: HDC, dims: Dimensions, pixels: &[u32])
     let mut raw = null_mut();
     let bitmap = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut raw, null_mut(), 0);
     let mut ok = false;
-    if !bitmap.is_null() && !pixels.is_empty() {
+    if !bitmap.is_null() && !raw.is_null() {
         std::ptr::copy_nonoverlapping(pixels.as_ptr(), raw as *mut u32, pixels.len());
         let old = SelectObject(dc, bitmap);
+        if old.is_null() {
+            DeleteObject(bitmap);
+            return false;
+        }
         let blend = BLENDFUNCTION {
             BlendOp: 0,
             BlendFlags: 0,
             SourceConstantAlpha: 255,
             AlphaFormat: 1,
         };
-        ok = UpdateLayeredWindow(
-            h,
-            null_mut(),
-            null(),
-            &dims,
-            dc,
-            &POINT { x: 0, y: 0 },
-            0,
-            &blend,
-            ULW_ALPHA,
-        ) != 0;
+        let submit = || {
+            UpdateLayeredWindow(
+                h,
+                null_mut(),
+                null(),
+                &dims,
+                dc,
+                &POINT { x: 0, y: 0 },
+                0,
+                &blend,
+                ULW_ALPHA,
+            ) != 0
+        };
+        ok = submit() || retry_layer(h, GetLastError(), submit);
         SelectObject(dc, old);
     }
     DeleteObject(bitmap);
+    ok
+}
+
+unsafe fn retry_layer(h: HWND, error: u32, submit: impl FnOnce() -> bool) -> bool {
+    if IsWindow(h) == 0 {
+        return false;
+    }
+    // A global opacity override blocks per-pixel alpha until WS_EX_LAYERED
+    // is cleared and set again. Keep the HWND and retry the same DIB once.
+    let style = GetWindowLongW(h, GWL_EXSTYLE) as u32;
+    if style & WS_EX_LAYERED != 0 {
+        SetWindowLongW(h, GWL_EXSTYLE, (style & !WS_EX_LAYERED) as i32);
+    }
+    SetWindowLongW(h, GWL_EXSTYLE, (style | WS_EX_LAYERED) as i32);
+    let ok = submit();
+    // One local diagnostic at most per minute. Never record window titles or usage.
+    static LAST_REPORT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+    let at = now();
+    if at - LAST_REPORT.load(Relaxed) >= 60 {
+        LAST_REPORT.store(at, Relaxed);
+        let _ = std::fs::write(
+            path().join("display-status.txt"),
+            format!("{at} UpdateLayeredWindow error={error} recovered={ok}"),
+        );
+    }
     ok
 }

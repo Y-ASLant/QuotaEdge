@@ -2,17 +2,26 @@
 
 在 Windows 桌面边缘看 Codex 还剩多少额度。**悬停看重置倒计时，双击看用量分析**，不用反复打开用量页。
 
-[下载 Windows 1.5.0 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/QuotaEdge-1.5.0-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.5.0) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
+[下载 Windows 1.5.1 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/QuotaEdge-1.5.1-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.5.1) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
 
 ![深浅色圆环与剩余额度，演示数据](docs/rings.png)
 
 ## 快速开始
 
 1. 在 Windows 10/11 x64 上安装并登录 Codex。安装包只包含 Quota Edge。
-2. 运行 [QuotaEdge-1.5.0-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/QuotaEdge-1.5.0-x64-Setup.exe)。安装包没有 Windows Authenticode 证书签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/SHA256SUMS.txt) 核对。
+2. 运行 [QuotaEdge-1.5.1-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/QuotaEdge-1.5.1-x64-Setup.exe)。安装包没有 Windows Authenticode 证书签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/SHA256SUMS.txt) 核对。
 3. 启动后自动读取 Codex 的用量数据，无需再输入 API Key、密码或 Cookie。右键选择「启动与更新 → 开机自启」可在登录时启动，首次安装默认关闭。
 
-## Windows 1.5.0 自动更新
+## Windows 1.5.1 · 悬浮窗自动恢复
+
+修复了龙娘和额度圆环偶尔一起消失、双击原位置却还能打开用量分析的问题。空心圆环、竖条和自定义皮肤也使用这套恢复机制。
+
+- Windows 拒绝绘制透明窗口时，程序会重建透明图层并重试当前帧。悬停或双击也会重新绘制悬浮窗。
+- 电脑唤醒、解锁、切换显示器或更改缩放后，程序会按已保存的位置和大小重新贴边，恢复置顶和动画。通过托盘手动隐藏的悬浮窗会保持隐藏。
+
+**已安装 1.5.0 并开启自动更新的用户**会在下次检查时收到 1.5.1。想立即升级，可右键托盘图标，选择「启动与更新 → 检查更新…」。
+
+## Windows 自动更新
 
 **安装版默认自动更新。** 启动约 18 秒后检查 GitHub 最新正式版，之后每 6 小时检查一次。发现新版后，客户端在后台下载，验证签名、文件大小和 SHA-256，备份原程序，静默安装并重启。位置、皮肤、自动用卡设置和历史记录都保留。常规检查失败会在约 15 分钟后重试。
 
@@ -143,7 +152,15 @@ Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和�
 内置动作图集见 [art](art)。修改 new0.png、new1.png 或 new2.png 后，在 Windows PowerShell 运行 `./atlas.ps1` 重新生成 poses.bin，再编译程序。直接构建无需这一步。
 </details>
 
-## 如果显示横线
+## 常见显示问题
+
+### 悬浮窗不见了
+
+右键托盘图标。如果菜单中有「显示悬浮窗」，点击即可恢复。如果菜单中显示「隐藏悬浮窗」，可选择「大小与位置 → 移到右侧中间」找回窗口，这会重设贴边位置。
+
+如果仍能双击原位置打开用量分析，请在反馈时说明消失前是否刚解锁、唤醒或切换过屏幕。若存在 `%LOCALAPPDATA%\QuotaEdge\display-status.txt`，可附上其中一行。它只记录透明窗口绘制失败的时间、Windows 错误码和重试结果，最多每分钟覆盖一次，不含截图或账号信息。
+
+### 额度显示横线
 
 - 检查网络和 Codex 登录状态，然后单击悬浮窗刷新。只有浏览器登录、只有 API 账单或账户未返回可识别的额度时，可能无法显示数据。
 - 应用优先使用环境变量 `QUOTA_EDGE_CODEX` 指定的可信 codex.exe 绝对路径，其次寻找 `%LOCALAPPDATA%\OpenAI\Codex\bin\*\codex.exe`，最后查找 PATH 里的 codex.exe。若只安装了 npm 的命令脚本，请指向实际的 exe 再重启。
@@ -176,7 +193,7 @@ makensis /INPUTCHARSET UTF8 setup.nsi
 维护者在同一个 Windows 签名账号下同步更新 `Cargo.toml`、`Cargo.lock` 和 `setup.nsi` 中的版本。按上面步骤构建后，用 PowerShell 生成更新清单并核验安装包。
 
 ```powershell
-$version = '1.5.0'
+$version = '1.5.1'
 $out = Join-Path $PWD "target\publish-$version"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Copy-Item -LiteralPath ".\QuotaEdge-$version-x64-Setup.exe" -Destination $out -Force

@@ -130,6 +130,26 @@ pub unsafe fn position(h: HWND, tip: bool) {
     SetWindowPos(h, HWND_TOPMOST, x, top, width, height, SWP_NOACTIVATE);
     smooth::draw(h, tip);
 }
+pub const RESTORE_TIMER: usize = 17;
+pub unsafe fn schedule_restore(bar: HWND) {
+    // Coalesce notifications while Windows is changing monitors or desktops.
+    SetTimer(bar, RESTORE_TIMER, 400, None);
+}
+pub unsafe fn restore_display(bar: HWND, tip: HWND) {
+    KillTimer(bar, RESTORE_TIMER);
+    if IsWindowVisible(bar) == 0 || IsIconic(bar) != 0 {
+        return;
+    }
+    if DRAG.get().is_some() || menu_active() || slider::active() {
+        schedule_restore(bar);
+        return;
+    }
+    dragon::sync(bar);
+    position(bar, false);
+    if IsWindowVisible(tip) != 0 {
+        position(tip, true);
+    }
+}
 unsafe fn cursor() -> POINT {
     let mut p = zeroed();
     GetCursorPos(&mut p);
