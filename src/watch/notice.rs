@@ -7,6 +7,7 @@ const WIDTH: i32 = 344;
 const HEIGHT: i32 = 100;
 const TIMEOUT: u32 = 10_000;
 thread_local! {
+    static WARNING:Cell<bool>=const{Cell::new(false)};
     static ACTIVE:Cell<HWND>=const{Cell::new(null_mut())};
     static COACH:Cell<bool>=const{Cell::new(false)};
     static LINK:RefCell<Option<String>>=const{RefCell::new(None)};
@@ -18,7 +19,9 @@ pub unsafe fn toggle() {
     let file = path().join("mute-reset-alerts");
     if enabled() {
         let _ = fs::write(file, "1");
-        close()
+        if !WARNING.get() {
+            close()
+        }
     } else {
         let _ = fs::remove_file(file);
     }
@@ -28,6 +31,33 @@ pub unsafe fn close() {
     if !hwnd.is_null() {
         DestroyWindow(hwnd);
     }
+}
+pub(crate) unsafe fn close_warning() {
+    if WARNING.get() {
+        close();
+    }
+}
+fn warning(go: i64) -> Notice {
+    Notice {
+        key: "auto-card".into(),
+        title: "即将自动使用 1 张重置卡".into(),
+        body: format!("预计 {} 使用，额度已满则跳过。", &local(go)[6..]),
+        link: None,
+    }
+}
+pub(crate) unsafe fn warn(h: HWND, go: i64) -> bool {
+    show(h, warning(go))
+}
+pub(crate) unsafe fn result(h: HWND, title: &str, body: &str) {
+    show(
+        h,
+        Notice {
+            key: "coach".into(),
+            title: title.into(),
+            body: body.into(),
+            link: None,
+        },
+    );
 }
 pub(crate) unsafe fn coach(h: HWND, title: &str, body: String) -> bool {
     if !ACTIVE.get().is_null() {
@@ -149,6 +179,16 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         WM_LBUTTONUP => {
             let x = lp as u16 as i32 * 96 / GetDpiForWindow(h).max(1) as i32;
             let y = (lp >> 16) as u16 as i32 * 96 / GetDpiForWindow(h).max(1) as i32;
+            if WARNING.get() {
+                let bar = GetWindow(TIP.load(Relaxed), GW_OWNER);
+                if y >= 61 && x >= 74 && x <= 173 && !bar.is_null() {
+                    DestroyWindow(h);
+                    redeem::skip(bar);
+                } else if x >= WIDTH - 36 && y < 36 {
+                    DestroyWindow(h);
+                }
+                return 0;
+            }
             let link = LINK.with(|s| s.borrow().clone());
             let coach = COACH.get();
             DestroyWindow(h);
@@ -172,6 +212,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         WM_DESTROY => {
             KillTimer(h, 1);
             ACTIVE.set(null_mut());
+            WARNING.set(false);
             LINK.with(|s| *s.borrow_mut() = None);
         }
         _ => return DefWindowProcW(h, msg, wp, lp),
@@ -180,7 +221,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
 }
 unsafe fn pixels(dc: HDC, dims: Dimensions, dpi: i32, n: &Notice) -> Vec<u32> {
     let p = palette();
-    let mut out = smooth::render_pixels(dc, dims.cx, dims.cy, dpi, true, |c| {
+    let mut out = smooth::render_pixels(dc, dims.cx, dims.cy, dpi, None, |c| {
         SetBkMode(dc, TRANSPARENT as i32);
         c.rect(0, 0, WIDTH, HEIGHT, 0, p.border);
         c.rect(1, 1, WIDTH - 2, HEIGHT - 2, 20, p.bg);
@@ -196,7 +237,9 @@ unsafe fn pixels(dc: HDC, dims: Dimensions, dpi: i32, n: &Notice) -> Vec<u32> {
             400,
             p.link,
             0,
-            if n.key == "coach" {
+            if n.key == "auto-card" {
+                "跳过本次"
+            } else if n.key == "coach" {
                 "用量分析 ↗"
             } else {
                 "GPT Resets ↗"
@@ -210,7 +253,9 @@ unsafe fn pixels(dc: HDC, dims: Dimensions, dpi: i32, n: &Notice) -> Vec<u32> {
             500,
             p.dim,
             DT_RIGHT,
-            if n.link.is_some() {
+            if n.key == "auto-card" {
+                "关闭提醒仍会执行"
+            } else if n.link.is_some() {
                 "查看 Tibo 原帖 ↗"
             } else {
                 "Quota Edge"
@@ -243,6 +288,10 @@ unsafe fn pixels(dc: HDC, dims: Dimensions, dpi: i32, n: &Notice) -> Vec<u32> {
     out
 }
 unsafe fn show(bar: HWND, n: Notice) -> bool {
+    let warning = n.key == "auto-card";
+    if WARNING.get() && !warning {
+        return false;
+    }
     close();
     let class = w!("QuotaEdgeResetAlert");
     let instance = GetModuleHandleW(null());
@@ -295,11 +344,12 @@ unsafe fn show(bar: HWND, n: Notice) -> bool {
     let image = pixels(dc, dims, dpi, &n);
     let ok = smooth::present(h, dc, dims, &image);
     DeleteDC(dc);
-    if !ok || SetTimer(h, 1, TIMEOUT, None) == 0 {
+    if !ok || (!warning && SetTimer(h, 1, TIMEOUT, None) == 0) {
         DestroyWindow(h);
         return false;
     }
     LINK.with(|s| *s.borrow_mut() = n.link);
+    WARNING.set(warning);
     COACH.set(n.key == "coach");
     ACTIVE.set(h);
     ShowWindow(h, SW_SHOWNOACTIVATE);
@@ -376,6 +426,24 @@ mod tests {
                 frames.extend(frame.into_iter().flat_map(|i| i.to_le_bytes()));
             }
             fs::write("target/notice.bgra", frames).unwrap();
+            LIGHT.store(false, Relaxed);
+            let panel = pixels(
+                dc,
+                Dimensions {
+                    cx: WIDTH * 2,
+                    cy: HEIGHT * 2,
+                },
+                192,
+                &warning(now() + 60),
+            );
+            fs::write(
+                "target/auto-card.bgra",
+                panel
+                    .iter()
+                    .flat_map(|i| i.to_le_bytes())
+                    .collect::<Vec<_>>(),
+            )
+            .unwrap();
             DeleteDC(dc);
             assert!(show(bar, example()));
             let h = ACTIVE.get();

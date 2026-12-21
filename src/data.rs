@@ -6,6 +6,44 @@ use std::{
     thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Window {
+    pub pct: i64,
+    pub reset: Option<i64>,
+}
+impl Window {
+    fn read(v: &Value, mins: i64) -> Option<Self> {
+        if v["windowDurationMins"].as_i64() != Some(mins) {
+            return None;
+        }
+        let reset = v["resetsAt"]
+            .as_i64()
+            .filter(|t| *t > 0 && *t < 253402300800);
+        if mins == 10080 && reset.is_none() {
+            return None;
+        }
+        Some(Self {
+            pct: left(v)?,
+            reset,
+        })
+    }
+    pub fn current(self, at: i64) -> bool {
+        self.reset.is_none_or(|t| t > at)
+    }
+}
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+pub struct Meters {
+    pub five: Option<i64>,
+    pub week: Option<i64>,
+}
+impl Meters {
+    pub fn focus(self) -> Option<i64> {
+        self.five.or(self.week)
+    }
+    pub fn dual(self) -> bool {
+        self.five.is_some() && self.week.is_some()
+    }
+}
 #[derive(Debug)]
 pub struct Usage {
     pub profile: Option<u64>,
@@ -14,8 +52,36 @@ pub struct Usage {
     pub reset: i64,
     pub credits: String,
     pub cards: Cards,
-    pub short: Option<i64>,
+    pub has_week: bool,
+    pub short: Option<Window>,
     pub updated: i64,
+}
+impl Usage {
+    // pct/reset describe the weekly window when available. Never store the
+    // fallback five-hour reading in the weekly history or use it for card plans.
+    pub fn week(&self) -> Option<Window> {
+        self.has_week.then_some(Window {
+            pct: self.pct,
+            reset: Some(self.reset),
+        })
+    }
+    pub fn next_reset(&self, at: i64) -> Option<i64> {
+        [self.short, self.week()]
+            .into_iter()
+            .flatten()
+            .filter_map(|w| w.reset)
+            .filter(|&t| t > at)
+            .min()
+    }
+    pub fn meters(&self, at: i64) -> Meters {
+        if at - self.updated > 600 {
+            return Meters::default();
+        }
+        Meters {
+            five: self.short.filter(|w| w.current(at)).map(|w| w.pct),
+            week: self.week().filter(|w| w.current(at)).map(|w| w.pct),
+        }
+    }
 }
 pub fn now() -> i64 {
     SystemTime::now()
@@ -35,6 +101,8 @@ pub enum Expiry {
 #[derive(Debug, Default)]
 pub struct Cards {
     count: Option<u64>,
+    pub target: Option<crate::redeem::Card>,
+    pub prefs: crate::redeem::Prefs,
     // Expiry and optional grant time, ordered by expiry. No redemption IDs.
     deadlines: Vec<(i64, i64)>,
     permanent: u64,
@@ -73,6 +141,7 @@ impl Cards {
             }
         }
         cards.deadlines.sort_unstable();
+        cards.target = crate::redeem::candidate(summary, at).map(|(card, _)| card);
         cards
     }
     pub fn grant_for(&self, expires: i64) -> i64 {
@@ -160,17 +229,36 @@ fn card_expiry_partial() {
         Some(Expiry::Unknown)
     );
 }
-fn parse(r: Value) -> Option<Usage> {
-    let b = r
-        .pointer("/rateLimitsByLimitId/codex")
-        .filter(|v| v.is_object())
-        .unwrap_or(&r["rateLimits"]);
-    let window = |n| {
-        [&b["primary"], &b["secondary"]]
-            .into_iter()
-            .find(|v| v["windowDurationMins"] == n)
+pub(super) fn parse(r: Value) -> Option<Usage> {
+    // Some clients split the two windows between the named and legacy
+    // Codex views. Never mix in unrelated model-specific buckets.
+    let named = &r["rateLimitsByLimitId"]["codex"];
+    let legacy = &r["rateLimits"];
+    let same_bucket = legacy["limitId"].as_str().is_none_or(|id| id == "codex");
+    let b = if named.is_object() {
+        named
+    } else if same_bucket {
+        legacy
+    } else {
+        return None;
     };
-    let w = window(10080)?;
+    let window = |mins| {
+        let find = |bucket: &Value| {
+            ["primary", "secondary"]
+                .into_iter()
+                .find_map(|slot| Window::read(&bucket[slot], mins))
+        };
+        find(b).or_else(|| {
+            if named.is_object() && same_bucket {
+                find(legacy)
+            } else {
+                None
+            }
+        })
+    };
+    let week = window(10080);
+    let short = window(300);
+    let primary = week.or(short)?;
     let c = &b["credits"];
     let credits = if c["unlimited"] == true {
         "不限".into()
@@ -178,7 +266,7 @@ fn parse(r: Value) -> Option<Usage> {
         c["balance"].as_str().unwrap_or("—").to_string()
     };
     let updated = now();
-    let cards = Cards::read(&r["rateLimitResetCredits"], updated);
+    let mut cards = Cards::read(&r["rateLimitResetCredits"], updated);
     let profile = r["accountId"]
         .as_str()
         .filter(|id| !id.is_empty())
@@ -188,16 +276,48 @@ fn parse(r: Value) -> Option<Usage> {
             (id, b["planType"].as_str()).hash(&mut h);
             h.finish()
         });
+    if let Some(owner) = profile {
+        cards.prefs = crate::redeem::load(owner);
+    }
     Some(Usage {
         profile,
         report: Default::default(),
-        pct: left(w)?,
-        reset: w["resetsAt"].as_i64()?,
+        pct: primary.pct,
+        reset: primary.reset.unwrap_or_default(),
+        has_week: week.is_some(),
         credits,
         cards,
-        short: window(300).and_then(left),
+        short,
         updated,
     })
+}
+pub(super) fn receive(lines: &mut std::io::Lines<impl BufRead>, id: i32) -> Option<Value> {
+    for line in lines.by_ref() {
+        let v: Value = serde_json::from_str(&line.ok()?).ok()?;
+        if v["id"] == id {
+            return v.get("result").cloned();
+        }
+    }
+    None
+}
+pub(super) fn read_limits(
+    input: &mut impl Write,
+    lines: &mut std::io::Lines<impl BufRead>,
+) -> Option<Value> {
+    let init = serde_json::json!({
+        "id": 1, "method": "initialize",
+        "params": {"clientInfo": {"name": "quota-edge", "version": env!("CARGO_PKG_VERSION")}}
+    });
+    writeln!(input, "{init}").ok()?;
+    receive(lines, 1)?;
+    input
+        .write_all(
+            br#"{"method":"initialized","params":{}}
+{"id":2,"method":"account/rateLimits/read","params":{}}
+"#,
+        )
+        .ok()?;
+    receive(lines, 2)
 }
 fn protocol(
     mut input: impl Write,
@@ -206,29 +326,7 @@ fn protocol(
     force_tokens: bool,
 ) -> Option<crate::intel::Tokens> {
     let mut lines = BufReader::new(output).lines();
-    let mut receive = |id: i32| -> Option<Value> {
-        for line in lines.by_ref() {
-            let v: Value = serde_json::from_str(&line.ok()?).ok()?;
-            if v["id"] == id {
-                return v.get("result").cloned();
-            }
-        }
-        None
-    };
-    let init = serde_json::json!({
-        "id": 1, "method": "initialize",
-        "params": {"clientInfo": {"name": "quota-edge", "version": env!("CARGO_PKG_VERSION")}}
-    });
-    writeln!(input, "{init}").ok()?;
-    receive(1)?;
-    input
-        .write_all(
-            br#"{"method":"initialized","params":{}}
-{"id":2,"method":"account/rateLimits/read","params":{}}
-"#,
-        )
-        .ok()?;
-    let current = parse(receive(2)?)?;
+    let current = parse(read_limits(&mut input, &mut lines)?)?;
     let needs_tokens = force_tokens || crate::intel::need_tokens(current.profile);
     quota.send(current).ok()?;
     if !needs_tokens {
@@ -237,7 +335,7 @@ fn protocol(
     input
         .write_all(b"{\"id\":3,\"method\":\"account/usage/read\",\"params\":{}}\n")
         .ok()?;
-    crate::intel::Tokens::parse(receive(3)?)
+    crate::intel::Tokens::parse(receive(&mut lines, 3)?)
 }
 #[cfg(windows)]
 pub fn executable() -> Option<std::path::PathBuf> {
@@ -289,11 +387,7 @@ pub fn executable() -> Option<std::path::PathBuf> {
     }
     candidates.into_iter().find(runnable)
 }
-// A valid quota is a success even if the optional statistics fail.
-pub fn read(
-    force_tokens: bool,
-    publish: impl FnOnce(Usage),
-) -> Option<Option<crate::intel::Tokens>> {
+pub(super) fn connect() -> Option<std::process::Child> {
     let exe = executable()?;
     let mut command = Command::new(exe);
     #[cfg(windows)]
@@ -306,13 +400,20 @@ pub fn read(
             std::env::var("PATH").unwrap_or_default()
         ),
     );
-    let mut child = command
+    command
         .arg("app-server")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
-        .ok()?;
+        .ok()
+}
+// A valid quota is a success even if the optional statistics fail.
+pub fn read(
+    force_tokens: bool,
+    publish: impl FnOnce(Usage),
+) -> Option<Option<crate::intel::Tokens>> {
+    let mut child = connect()?;
     let (tx, rx) = mpsc::channel();
     let (stats, extra) = mpsc::channel();
     let (i, o) = (child.stdin.take()?, child.stdout.take()?);
@@ -354,4 +455,82 @@ fn quota_survives_missing_statistics() {
     assert!(String::from_utf8(out)
         .unwrap()
         .contains("account/usage/read"));
+}
+#[test]
+fn plus_uses_durations_and_independent_resets() {
+    use serde_json::json;
+    let at = now();
+    let short = json!({"windowDurationMins":300,"usedPercent":68,"resetsAt":at+90});
+    let week = json!({"windowDurationMins":10080,"usedPercent":22,"resetsAt":at+420});
+    for payload in [
+        json!({"rateLimits":{"planType":"plus","primary":short,"secondary":week}}),
+        json!({"rateLimitsByLimitId":{"codex":{"primary":week,"secondary":short}}}),
+        json!({"rateLimitsByLimitId":{"codex":{"primary":week}},
+               "rateLimits":{"limitId":"codex","primary":short}}),
+    ] {
+        let mut u = parse(payload).unwrap();
+        assert_eq!(
+            u.meters(at),
+            Meters {
+                five: Some(32),
+                week: Some(78)
+            }
+        );
+        assert_eq!(u.pct, 78);
+        assert_eq!(u.next_reset(at), Some(at + 90));
+        assert_eq!(
+            u.meters(at + 90),
+            Meters {
+                five: None,
+                week: Some(78)
+            }
+        );
+        assert_eq!(u.next_reset(at + 90), Some(at + 420));
+        assert_eq!(u.next_reset(at + 420), None);
+        assert_eq!(u.meters(at + 420), Meters::default());
+        u.reset = at + 10;
+        assert_eq!(
+            u.meters(at + 10),
+            Meters {
+                five: Some(32),
+                week: None
+            }
+        );
+        u.reset = at + 86400;
+        assert_eq!(u.meters(u.updated + 601), Meters::default());
+    }
+    let other = parse(json!({"rateLimitsByLimitId":{"codex":{"primary":week}},
+                "rateLimits":{"limitId":"other","primary":short}}))
+    .unwrap();
+    assert_eq!(other.meters(at).focus(), Some(78));
+    assert!(other.short.is_none());
+}
+#[test]
+fn five_hours_without_week_has_no_weekly_advice() {
+    use serde_json::json;
+    for used in [0, 100] {
+        let mut u = parse(json!({"rateLimits":{"secondary":{
+            "windowDurationMins":300,"usedPercent":used,"resetsAt":null}},
+            "rateLimitResetCredits":{"availableCount":1,"credits":[
+            {"status":"available","expiresAt":now()+900}]}}))
+        .unwrap();
+        assert_eq!(
+            u.meters(now()),
+            Meters {
+                five: Some(100 - used),
+                week: None
+            }
+        );
+        assert!(!u.has_week);
+        assert!(u.next_reset(now()).is_none());
+        crate::intel::update(&mut u, false);
+        assert!(!u.report.saved);
+        assert!(crate::intel::plan(&u, now()).is_none());
+        assert!(crate::intel::take_alert(&mut u).is_none());
+    }
+    assert!(
+        parse(json!({"rateLimits":{"primary":{"windowDurationMins":60,"usedPercent":20}}}))
+            .is_none()
+    );
+    assert!(parse(json!({"rateLimits":{"primary":{"windowDurationMins":300}}})).is_none());
 }

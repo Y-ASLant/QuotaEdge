@@ -3,10 +3,12 @@ mod badge;
 mod data;
 mod desktop;
 mod dragon;
+mod gauges;
 mod glints;
 mod intel;
 mod motion;
 mod overview;
+mod redeem;
 mod skin;
 mod slider;
 mod smooth;
@@ -34,6 +36,7 @@ fn render_examples() {
                 ]}),
                 now(),
             ),
+            has_week: true,
             short: None,
             updated: now(),
         };
@@ -167,7 +170,23 @@ use std::sync::atomic::AtomicPtr;
 static TIP: AtomicPtr<std::ffi::c_void> = AtomicPtr::new(null_mut());
 const TIP_WIDTH: i32 = 234;
 const RESUME_TIMER: usize = 13;
-const _: () = assert!(RESUME_TIMER != watch::DEADLINE);
+const RESET_TIMER: usize = 14;
+const _: () = assert!(RESUME_TIMER != watch::DEADLINE && RESET_TIMER != watch::DEADLINE);
+// The normal poll may be nearly five minutes away when a window rolls over.
+unsafe fn schedule_reset(bar: HWND) {
+    let at = now();
+    let due = DATA.lock().unwrap().as_ref().and_then(|u| {
+        let next_card = match u.cards.view(at).next {
+            Some(data::Expiry::Timed(t)) if u.cards.prefs.enabled => Some(t),
+            _ => None,
+        };
+        u.next_reset(at).into_iter().chain(next_card).min()
+    });
+    KillTimer(bar, RESET_TIMER);
+    if let Some(t) = due.filter(|&t| t - at <= 600) {
+        SetTimer(bar, RESET_TIMER, ((t - at) * 1000 + 250) as u32, None);
+    }
+}
 fn tip_height() -> i32 {
     if slider::active() {
         return 40;
@@ -177,9 +196,9 @@ fn tip_height() -> i32 {
 fn detail_height(u: Option<&Usage>) -> i32 {
     174 + watch::height()
         + u.map_or(0, |a| {
-            22 * a.short.is_some() as i32
+            89 * (a.has_week && a.short.is_some()) as i32
                 + match a.cards.view(now()).next {
-                    Some(data::Expiry::Timed(_)) => 50,
+                    Some(data::Expiry::Timed(_)) => 50 + if a.cards.prefs.enabled { 22 } else { 0 },
                     Some(_) => 28,
                     None => 0,
                 }
@@ -284,13 +303,22 @@ fn refresh_usage(h: HWND, force_tokens: bool) {
             FAILED.store(false, Relaxed);
             intel::update(&mut new, true);
             let mut last = DATA.lock().unwrap();
-            let recovered = last
-                .as_ref()
-                .is_some_and(|old| old.profile == new.profile && new.pct > old.pct);
+            // A setting may have changed while the query was in flight.
+            if let Some(owner) = new.profile {
+                new.cards.prefs = redeem::load(owner);
+            }
+            let recovered = last.as_ref().is_some_and(|old| {
+                old.profile == new.profile
+                    && ((old.has_week && new.has_week && new.pct > old.pct)
+                        || old
+                            .short
+                            .zip(new.short)
+                            .is_some_and(|(prev, cur)| cur.pct > prev.pct))
+            });
             *last = Some(new);
             drop(last);
             unsafe {
-                PostMessageW(handle as HWND, WM_APP, recovered as usize, 0);
+                PostMessageW(handle as HWND, WM_APP, recovered as usize, 1);
             }
         };
         let result = data::read(force_tokens, publish).or_else(|| {
@@ -415,30 +443,32 @@ impl Canvas {
         SelectObject(self.0, old);
         DeleteObject(font);
     }
-    unsafe fn render(&self, open: bool) {
+    unsafe fn render(&self, view: Option<smooth::Readout>) {
         SetBkMode(self.0, TRANSPARENT as i32);
-        let lock = DATA.lock().unwrap();
-        let u = lock.as_ref();
-        let failed =
-            FAILED.load(Relaxed) || u.is_some_and(|a| now() - a.updated > 600 || a.reset <= now());
-        let pct = u.map_or(0, |a| a.pct as i32);
-        let label = u.map_or("···".into(), |_| format!("{pct}%"));
-        let pal = palette();
-        let accent = if failed {
-            pal.warning
-        } else if u.is_none() {
-            pal.dim
-        } else {
-            display_color(pct)
-        };
-        if !open {
+        if let Some(smooth::Readout { meters, failed }) = view {
+            let pct = meters.focus().unwrap_or(0) as i32;
+            let label = meters.focus().map_or("···".into(), |n| format!("{n}%"));
             if RING.load(Relaxed) {
                 self.rect(0, 0, 60, 60, 0, 0);
+                let five = meters.five.is_some();
+                if five {
+                    self.text(0, 8, DIAMETER, 9, 650, 0xff0000, DT_CENTER, "5h");
+                }
                 self.text(
                     0,
-                    DIAMETER / 2 - 12,
+                    DIAMETER / 2 - 12 + if five { 4 } else { 0 },
                     DIAMETER,
-                    if pct == 100 { 13 } else { 15 },
+                    if meters.dual() {
+                        if pct == 100 {
+                            10
+                        } else {
+                            12
+                        }
+                    } else if pct == 100 {
+                        13
+                    } else {
+                        15
+                    },
                     700,
                     0xff0000,
                     DT_CENTER,
@@ -446,7 +476,7 @@ impl Canvas {
                 );
                 return;
             }
-            // The red channel is the text mask. Green marks the rail and blue the fill.
+            // Red and green are independent text masks for the two meters.
             self.rect(0, 0, 50, 110, 0, 0);
             self.text(
                 0,
@@ -458,15 +488,30 @@ impl Canvas {
                 DT_CENTER,
                 if failed { "—" } else { &label },
             );
-            self.rect(14, 26, 10, 70, 10, 0x00ff00);
-            self.rect(15, 27, 8, 68, 8, 0x00aa00);
-            if pct > 0 && !failed {
-                let n = (70 * pct + 50) / 100;
-                let n = n.max(4);
-                self.rect(15, 95 - n.min(68), 8, n.min(68), 8, 0x0000ff);
+            if meters.dual() {
+                self.text(2, 78, 18, 10, 700, 0xff0000, DT_CENTER, "5h");
+                self.text(18, 78, 18, 10, 700, 0x00ff00, DT_CENTER, "7d");
+            } else if meters.five.is_some() {
+                self.text(0, 78, 38, 11, 700, 0xff0000, DT_CENTER, "5h");
             }
             return;
         }
+        let lock = DATA.lock().unwrap();
+        let u = lock.as_ref();
+        let at = now();
+        let failed = FAILED.load(Relaxed) || u.is_some_and(intel::stale);
+        let meters = u.map(|a| a.meters(at)).unwrap_or_default();
+        let pal = palette();
+        let label = if failed {
+            "—".into()
+        } else {
+            meters.focus().map_or("···".into(), |n| format!("{n}%"))
+        };
+        let accent = if failed {
+            pal.warning
+        } else {
+            meters.focus().map_or(pal.dim, |n| display_color(n as i32))
+        };
         self.rect(0, 0, 300, detail_height(u), 0, pal.bg);
         NEXT_EXPIRY.set(None);
         self.rect(0, 0, TIP_WIDTH, detail_height(u), 22, pal.border);
@@ -488,26 +533,46 @@ impl Canvas {
         }
         watch::draw(self, &pal, ay + 28);
         self.rect(14, 16, 7, 7, 7, accent);
-        self.text(28, 7, 126, 14, 600, pal.ink, 0, "Codex 周额度");
-        self.text(156, 7, 64, 18, 650, accent, DT_RIGHT, &label);
+        let dual = u.is_some_and(|a| a.has_week && a.short.is_some());
+        let title = if dual {
+            "Codex 剩余额度"
+        } else if u.is_some_and(|a| !a.has_week) {
+            "Codex 5 小时"
+        } else {
+            "Codex 周额度"
+        };
+        self.text(28, 7, 136, 14, 600, pal.ink, 0, title);
+        if dual {
+            self.text(145, 7, 75, 12, 400, pal.dim, DT_RIGHT, "重置倒计时");
+        } else {
+            self.text(156, 7, 64, 18, 650, accent, DT_RIGHT, &label);
+        }
         self.rect(14, 36, 206, 1, 0, pal.line);
         if let Some(a) = u {
             let row = |y, name: &str, v: &str| {
                 self.text(14, y, 75, 12, 400, pal.dim, 0, name);
                 self.text(89, y, 131, 13, 500, pal.ink, DT_RIGHT, v);
             };
-            if failed {
-                self.text(14, 40, 206, 12, 500, accent, 0, "数据已过期，右键可刷新");
+            let mut y = if dual {
+                self.two_limits(a, meters, at, failed);
+                row(171, "积分余额", &a.credits);
+                200
             } else {
-                row(40, "距离重置", &eta(a.reset));
-            }
-            row(62, "重置时间", &local(a.reset));
-            row(84, "积分余额", &a.credits);
-            if let Some(v) = a.short {
-                row(106, "5 小时剩余", &format!("{v}%"))
-            }
-            let mut y = if a.short.is_some() { 133 } else { 111 };
-            let cards = a.cards.view(now());
+                let window = a.week().or(a.short);
+                if failed {
+                    self.text(14, 40, 206, 12, 500, accent, 0, "数据已过期，右键可刷新");
+                } else {
+                    row(
+                        40,
+                        "距离重置",
+                        &window.and_then(|w| w.reset).map_or("—".into(), eta),
+                    );
+                }
+                row(62, "重置时间", &gauges::reset_label(window, at));
+                row(84, "积分余额", &a.credits);
+                111
+            };
+            let cards = a.cards.view(at);
             self.rect(14, y, 206, 1, 0, pal.line);
             if let Some(exp) = cards.next {
                 let title = if cards.partial && matches!(exp, data::Expiry::Timed(_)) {
@@ -523,6 +588,15 @@ impl Canvas {
                         row(y + 3, title, &local(t));
                         row(y + 25, "到期倒计时", &eta(t));
                         y += 50;
+                        if a.cards.prefs.enabled {
+                            let status = if failed {
+                                "等待刷新".into()
+                            } else {
+                                redeem::status(a, at).unwrap_or_else(|| "等待刷新".into())
+                            };
+                            row(y - 3, "自动用卡", &status);
+                            y += 22;
+                        }
                     }
                     data::Expiry::Unlimited => {
                         row(y + 3, "重置卡有效期", "长期有效");
@@ -659,6 +733,8 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 layout(tip, true);
             }
         }
+        WM_TIMER if wp == redeem::TIMER => redeem::tick(bar),
+        redeem::FINISHED => redeem::finish(bar),
         WM_TIMER if wp == 11 => watch::poll(bar),
         update::NOTIFY => update::finish(bar),
         WM_TIMER if wp == 10 => motion::tick(bar),
@@ -702,11 +778,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         }
         WM_POWERBROADCAST if !open && wp == PBT_APMRESUMEAUTOMATIC as usize => {
             intel::interrupted();
+            redeem::disarm();
             SetTimer(bar, RESUME_TIMER, 3000, None);
             return 1;
         }
         WM_TIMER if wp == RESUME_TIMER => {
             KillTimer(bar, RESUME_TIMER);
+            redeem::tick(bar);
             if DATA
                 .lock()
                 .unwrap()
@@ -718,7 +796,20 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         }
         WM_TIMER if wp == 1 => refresh(h),
         WM_TIMER | WM_APP => {
+            if msg == WM_TIMER && wp == RESET_TIMER {
+                KillTimer(bar, RESET_TIMER);
+                if BUSY.load(Relaxed) {
+                    SetTimer(bar, RESET_TIMER, 2000, None);
+                } else {
+                    refresh(bar);
+                }
+            }
             if msg == WM_APP {
+                // A later token-only reply must not cancel a pending reset retry.
+                if lp == 1 {
+                    schedule_reset(bar);
+                    redeem::tick(bar);
+                }
                 let alert = DATA.lock().unwrap().as_mut().and_then(intel::take_alert);
                 if let Some((pending, title, body)) = alert {
                     if watch::notice::coach(bar, title, body) {
@@ -750,6 +841,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
             }
         }
         WM_RBUTTONUP => menu(bar),
+        WM_COMMAND if !open && wp == 34 && lp == 0 => redeem::settings(bar),
         WM_LBUTTONUP if open => {
             let mut r = zeroed();
             GetClientRect(h, &mut r);
@@ -761,8 +853,13 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
                 watch::open(y >= r.bottom - 27 * dpi / 96 && x < 100 * dpi / 96);
             } else if y >= top - 28 * dpi / 96 {
                 overview::show(bar)
-            } else if y > top - 62 * dpi / 96 && x > r.right / 2 {
-                usage_page()
+            } else if y > top - 62 * dpi / 96 {
+                if x > r.right / 2 {
+                    usage_page()
+                } else {
+                    hide_tip(bar);
+                    redeem::settings(bar);
+                }
             }
         }
         WM_DESTROY if !open => {

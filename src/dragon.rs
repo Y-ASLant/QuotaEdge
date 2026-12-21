@@ -3,7 +3,7 @@ use std::{
     cell::{Cell, RefCell},
     time::Instant,
 };
-type Key = (i32, i32, i32, Option<i64>, bool, bool);
+type Key = (i32, i32, i32, smooth::Readout, bool);
 thread_local! {
     static CACHE:RefCell<Option<(Key,Vec<u32>)>>=const{RefCell::new(None)};
     static FX:Cell<Option<(Instant,u8)>>=const{Cell::new(None)};
@@ -91,13 +91,13 @@ fn portrait(n: Option<i64>) -> &'static [u8] {
         _ => include_bytes!("../art/think.bin"),
     }
 }
-unsafe fn base(dc: HDC, (w, h, dpi, _n, _, _): Key) -> Vec<u32> {
+unsafe fn base(dc: HDC, (w, h, dpi, view, _): Key) -> Vec<u32> {
     let mut dst = vec![0; (w * h) as usize];
     let d = (DIAMETER * dpi + 48) / 96;
     if d < 1 || d > w || d > h {
         return dst;
     }
-    let ring = smooth::pixels(dc, d, d, dpi, false);
+    let ring = smooth::render_pixels(dc, d, d, dpi, Some(view), |c| c.render(Some(view)));
     for (y, row) in ring.chunks_exact(d as usize).enumerate() {
         let i = ((h - d) * w + (w - d) / 2) as usize + y * w as usize;
         dst[i..i + row.len()].copy_from_slice(row);
@@ -153,14 +153,9 @@ pub fn invalidate() {
     CACHE.with(|c| *c.borrow_mut() = None);
 }
 pub unsafe fn compose(dc: HDC, w: i32, h: i32, dpi: i32) -> Vec<u32> {
-    let data = DATA.lock().unwrap();
-    let failed = FAILED.load(Relaxed)
-        || data
-            .as_ref()
-            .is_some_and(|v| now() - v.updated > 600 || v.reset <= now());
-    let n = data.as_ref().filter(|_| !failed).map(|v| v.pct);
-    drop(data);
-    let key = (w, h, dpi, n, failed, LIGHT.load(Relaxed));
+    let view = smooth::readout();
+    let n = view.meters.focus();
+    let key = (w, h, dpi, view, LIGHT.load(Relaxed));
     let mut out = CACHE.with(|cache| {
         let mut slot = cache.borrow_mut();
         if slot.as_ref().map(|v| v.0) != Some(key) {
@@ -222,6 +217,7 @@ fn dragon_preview() {
                 reset: now() + 7200,
                 credits: String::new(),
                 cards: Default::default(),
+                has_week: true,
                 short: None,
                 updated: now(),
             });

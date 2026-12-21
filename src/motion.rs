@@ -62,10 +62,7 @@ struct Player {
 thread_local! {static P:Cell<Player>=Cell::new(Player::default());}
 fn tier() -> u8 {
     let d = DATA.lock().unwrap();
-    match d
-        .as_ref()
-        .filter(|u| !FAILED.load(Relaxed) && u.reset > now() && now() - u.updated <= 600)
-    {
+    match d.as_ref().filter(|u| !intel::stale(u)) {
         Some(u) => intel::mood(u),
         None => 1,
     }
@@ -301,6 +298,7 @@ fn gallery() {
                 pct,
                 reset: now() + 7200,
                 updated: now(),
+                has_week: true,
                 short: None,
                 credits: String::new(),
                 cards: Default::default(),

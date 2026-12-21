@@ -178,6 +178,9 @@ pub(super) fn analyze(samples: &[Sample], last: Sample, tokens: Option<Tokens>) 
 // appends a sample, changes an observed total or queues another notification.
 pub fn attach_tokens(u: &mut Usage, tokens: Tokens) {
     u.report.tokens = Some(tokens);
+    if !u.has_week || u.reset <= u.updated {
+        return;
+    }
     forecast(
         &mut u.report,
         Sample {

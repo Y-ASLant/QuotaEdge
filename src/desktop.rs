@@ -222,26 +222,19 @@ pub unsafe fn tray(h: HWND, op: u32) -> bool {
     }
     n.uCallbackMessage = TRAY;
     n.uFlags = NIF_TIP | NIF_MESSAGE | NIF_ICON;
-    let valid = !FAILED.load(Relaxed);
+    let at = now();
     let data = DATA.lock().unwrap();
-    let u = data
-        .as_ref()
-        .filter(|a| valid && now() - a.updated <= 600 && a.reset > now());
-    let pct = u.map(|a| a.pct as i32);
-    let label = if let Some(a) = u {
-        format!(
-            "Quota Edge · 周额度剩余 {}%\n{} 重置",
-            a.pct,
-            local(a.reset)
-        )
-    } else {
-        "Quota Edge · 等待刷新".into()
-    };
+    let u = data.as_ref().filter(|u| !intel::stale(u));
+    let meters = u.map(|u| u.meters(at)).unwrap_or_default();
+    let label = u.map_or_else(
+        || "Quota Edge · 等待刷新".to_string(),
+        |a| gauges::tray_text(a, at),
+    );
     drop(data);
     for (d, s) in n.szTip.iter_mut().zip(label.encode_utf16()) {
         *d = s
     }
-    n.hIcon = badge::icon(pct);
+    n.hIcon = badge::icon(meters);
     let ok = Shell_NotifyIconW(op, &n) != 0;
     DestroyIcon(n.hIcon);
     ok
@@ -331,6 +324,12 @@ unsafe fn build_menu(visible: bool) -> (HMENU, Vec<String>) {
     let alerts = group(w!("用量与提醒"));
     AppendMenuW(alerts, MF_STRING, 30, w!("用量分析…"));
     AppendMenuW(alerts, flag(intel::alerts()), 31, w!("智能提醒"));
+    let auto = DATA
+        .lock()
+        .unwrap()
+        .as_ref()
+        .is_some_and(|u| u.cards.prefs.enabled);
+    AppendMenuW(alerts, flag(auto), 34, w!("临期自动用卡…"));
     AppendMenuW(alerts, MF_SEPARATOR, 0, null());
     let tracking = watch::enabled();
     AppendMenuW(alerts, flag(tracking), 27, w!("跟踪重置公告"));
@@ -416,6 +415,9 @@ pub unsafe fn menu(h: HWND) {
         29 => watch::notice::preview(h),
         30 => overview::show(h),
         31 => intel::toggle(false),
+        34 => {
+            SendMessageW(h, WM_COMMAND, 34, 0);
+        }
         32 | 33 => {
             if id == 33 {
                 if MessageBoxW(h,w!("清除本机所有账号的额度记录和智能提醒历史？这不会删除 Codex 提供的 Token 统计。"),w!("清除用量记录"),MB_YESNO|MB_DEFBUTTON2|MB_ICONWARNING)!=IDYES{return}
@@ -490,7 +492,7 @@ fn grouped_menu() {
             commands(m, &mut ids);
             ids.sort_unstable();
             let mut expected: Vec<u32> = (1..=14)
-                .chain(20..=33)
+                .chain(20..=34)
                 .chain(100..100 + skins.len() as u32)
                 .collect();
             expected.sort_unstable();

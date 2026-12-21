@@ -139,6 +139,10 @@ fn valid(bytes: &[u8], r: &Release) -> bool {
     if bytes.len() != r.size || !bytes.starts_with(b"MZ") {
         return false;
     }
+    digest(bytes)
+        .is_some_and(|hash| hash.iter().map(|v| format!("{v:02x}")).collect::<String>() == r.hash)
+}
+pub(crate) fn digest(bytes: &[u8]) -> Option<[u8; 32]> {
     let mut hash = [0u8; 32];
     unsafe {
         if BCryptHash(
@@ -151,10 +155,10 @@ fn valid(bytes: &[u8], r: &Release) -> bool {
             32,
         ) != 0
         {
-            return false;
+            return None;
         }
     }
-    hash.iter().map(|v| format!("{v:02x}")).collect::<String>() == r.hash
+    Some(hash)
 }
 fn download(r: &Release, root: PathBuf) -> Result<PathBuf, String> {
     let bytes = get(&r.url(), r.size)?;

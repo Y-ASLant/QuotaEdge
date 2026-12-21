@@ -1,4 +1,4 @@
-//! Plan work before a reset credit expires. Only the user can redeem a card.
+//! Plan weekly work independently of optional expiry redemption.
 use super::*;
 pub const GUARD: i64 = 6 * 3600;
 const READY: i64 = 10;
@@ -19,7 +19,7 @@ pub enum Plan {
 }
 pub fn plan(u: &Usage, at: i64) -> Option<Plan> {
     let cards = u.cards.view(at);
-    if u.reset <= at || cards.count.unwrap_or(0) == 0 {
+    if !u.has_week || u.reset <= at || cards.count.unwrap_or(0) == 0 {
         return None;
     }
     let deadline = match cards.next {
@@ -103,6 +103,20 @@ impl Plan {
     }
     pub fn notice(self, u: &Usage) -> Option<(String, &'static str, String)> {
         let at = u.updated;
+        if let Some(t) = redeem::ticket(u, at) {
+            if t.due() <= at + 600 {
+                return None;
+            }
+            if let Self::Prepare(exp) | Self::Redeem(exp) | Self::Pace { expires: exp, .. } = self {
+                if exp - at <= DAY || !matches!(self, Self::Pace { .. }) {
+                    return Some((
+                        format!("auto-card-{exp}"),
+                        "重置卡已安排",
+                        format!("预计 {} 自动使用，使用前会提醒。", local(t.due())),
+                    ));
+                }
+            }
+        }
         let (expires, stage, title, body) = match self {
             Self::Pace {
                 expires,
@@ -180,6 +194,7 @@ mod tests {
             profile: Some(1044),
             pct,
             reset: t + 7 * DAY,
+            has_week: true,
             short: None,
             credits: String::new(),
             report: Default::default(),

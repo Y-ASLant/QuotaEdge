@@ -237,7 +237,7 @@ pub fn advice(u: &Usage) -> String {
     "近期可用样本偏少，暂不预测。".into()
 }
 pub fn stale(u: &Usage) -> bool {
-    FAILED.load(Relaxed) || u.reset <= now() || now() - u.updated > 600
+    FAILED.load(Relaxed) || u.meters(now()).focus().is_none()
 }
 pub fn state(u: &Usage) -> &'static str {
     if stale(u) {
@@ -276,6 +276,14 @@ pub fn state(u: &Usage) -> &'static str {
     }
 }
 pub fn mood(u: &Usage) -> u8 {
+    if let Some(n) = u.meters(now()).five {
+        if n <= 10 {
+            return 2;
+        }
+        if !u.has_week || u.reset <= now() {
+            return if n < 60 { 1 } else { 0 };
+        }
+    }
     if matches!(plan(u, now()), Some(Plan::Pace { .. })) {
         return if u.pct > 20 { 0 } else { 1 };
     }
@@ -327,6 +335,9 @@ fn alert(u: &Usage) -> Option<(String, &'static str, String)> {
     alert_at(u, u.updated)
 }
 fn alert_at(u: &Usage, at: i64) -> Option<(String, &'static str, String)> {
+    if !u.has_week || u.reset <= at {
+        return None;
+    }
     let gap = u.reset - at;
     let strategy = plan(u, at);
     if let Some(message) = strategy.and_then(|p| p.notice(u)) {
@@ -398,6 +409,16 @@ pub fn update(u: &mut Usage, append: bool) {
                     .cloned();
             }
         }
+    }
+    if !u.has_week || u.reset <= at {
+        u.report = Report {
+            tokens,
+            ..Default::default()
+        };
+        if append {
+            interrupted();
+        }
+        return;
     }
     let _guard = STORAGE.lock().unwrap();
     let mut last = Sample {
@@ -545,6 +566,7 @@ mod tests {
             reset: now() + 3600,
             credits: "".into(),
             cards: Default::default(),
+            has_week: true,
             short: None,
             updated: now(),
             profile: Some(id),

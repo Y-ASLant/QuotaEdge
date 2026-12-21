@@ -39,6 +39,14 @@ pub fn inline(u: &Usage) -> String {
     if intel::stale(u) {
         return "请刷新".into();
     }
+    if redeem::ticket(u, now()).is_some()
+        && !matches!(intel::plan(u, now()), Some(intel::Plan::Pace { .. }))
+    {
+        return format!("提前 {} 分钟用卡", u.cards.prefs.minutes);
+    }
+    if u.meters(now()).week.is_none() {
+        return "仅 5 小时额度".into();
+    }
     if let Some(p) = intel::plan(u, now()) {
         return p.inline();
     }
@@ -77,7 +85,7 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
             false,
             p.dim,
             DT_CENTER,
-            "暂未读取到周额度",
+            "暂未读取到额度",
         );
         text(20, 234, W - 40, 13, true, p.link, DT_CENTER, "点击这里刷新");
         return;
@@ -85,7 +93,18 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
     let r = &u.report;
     let stale = intel::stale(u);
     let at = now();
-    let plan = if stale { None } else { intel::plan(u, at) };
+    let meters = if stale {
+        data::Meters::default()
+    } else {
+        u.meters(at)
+    };
+    let only_short = !stale && meters.week.is_none();
+    let automatic = (!stale).then(|| redeem::ticket(u, at)).flatten();
+    let plan = if stale || only_short {
+        None
+    } else {
+        intel::plan(u, at)
+    };
     let color = if stale || (r.warning && plan.is_none()) || u.pct <= 10 {
         p.warning
     } else {
@@ -102,64 +121,93 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
         &format!("{} 更新", local(u.updated)),
     );
     c.rect(18, 50, 352, 122, 18, fill);
-    text(32, 57, 75, 13, true, p.ink, 0, "周额度剩余");
-    text(112, 57, 72, 14, true, color, 0, &format!("{}%", u.pct));
-    text(
-        189,
-        57,
-        166,
-        12,
-        false,
-        p.dim,
-        DT_RIGHT,
-        &format!("{} 重置", local(u.reset)),
-    );
-    c.rect(32, 88, 322, 7, 7, p.line);
-    c.rect(32, 88, 322 * u.pct as i32 / 100, 7, 7, color);
-    for (i, (label, value)) in [
-        (
-            if r.backfill[6] > 0 {
-                "今日含补记"
-            } else {
-                "今日已观测"
-            },
-            percent(r.daily[6]),
-        ),
-        ("近一小时", percent(r.hour)),
-        match plan {
-            Some(intel::Plan::Pace { next_day, .. }) => ("未来 24h 目标", format!("{next_day}%")),
-            Some(intel::Plan::Prepare(_)) => ("用卡前剩余", format!("{}%", u.pct)),
-            Some(intel::Plan::Redeem(_)) => ("下一步", "手动用卡".into()),
-            Some(intel::Plan::Hold { .. }) => ("下一步", "等周重置".into()),
-            Some(intel::Plan::Verify) => ("下一步", "核对额度".into()),
-            None => (
-                "今日剩余预算",
-                if stale {
-                    "—".into()
-                } else {
-                    format!("约 {}%", r.budget)
-                },
-            ),
-        },
-    ]
-    .iter()
-    .enumerate()
-    {
-        let x = 26 + 112 * i as i32;
-        if i != 0 {
-            c.rect(x, 110, 1, 43, 0, p.line)
-        }
-        text(x, 102, 112, 12, false, p.dim, DT_CENTER, label);
+    for (x, title, pct, win) in [
+        (49, "5 小时剩余", meters.five, u.short),
+        (223, "本周剩余", meters.week, u.week()),
+    ] {
+        c.dial(x, 81, 46, pct);
+        text(x + 32, 57, 112, 13, true, p.ink, 0, title);
+        let status = if stale {
+            "等待刷新".into()
+        } else {
+            gauges::reset_label(win, at)
+        };
+        let stamp = if !stale && win.is_some_and(|w| w.current(at) && w.reset.is_some()) {
+            format!("{status} 重置")
+        } else {
+            status
+        };
+        text(x + 32, 79, 112, 11, false, p.dim, 0, &stamp);
+    }
+    c.rect(194, 62, 1, 38, 0, p.line);
+    if only_short {
+        let eta_text = u
+            .short
+            .and_then(|v| v.reset)
+            .map_or("重置时间未知".into(), |t| {
+                format!("{} 后重置", eta(t))
+            });
         text(
-            x,
-            128,
-            112,
-            17,
+            29,
+            119,
+            330,
+            13,
             true,
-            if i == 2 { color } else { p.ink },
+            p.ink,
             DT_CENTER,
-            value,
+            &format!("5 小时额度  ·  {eta_text}"),
         );
+    } else {
+        for (i, (label, value)) in [
+            (
+                if r.backfill[6] > 0 {
+                    "今日含补记"
+                } else {
+                    "今日已观测"
+                },
+                percent(r.daily[6]),
+            ),
+            ("近一小时", percent(r.hour)),
+            match plan {
+                Some(intel::Plan::Pace { next_day, .. }) => {
+                    ("未来 24h 目标", format!("{next_day}%"))
+                }
+                _ if automatic.is_some() => {
+                    ("临期自动用卡", format!("提前 {} 分", u.cards.prefs.minutes))
+                }
+                Some(intel::Plan::Prepare(_)) => ("用卡前剩余", format!("{}%", u.pct)),
+                Some(intel::Plan::Redeem(_)) => ("下一步", "手动用卡".into()),
+                Some(intel::Plan::Hold { .. }) => ("下一步", "等周重置".into()),
+                Some(intel::Plan::Verify) => ("下一步", "核对额度".into()),
+                None => (
+                    "今日剩余预算",
+                    if stale {
+                        "—".into()
+                    } else {
+                        format!("约 {}%", r.budget)
+                    },
+                ),
+            },
+        ]
+        .iter()
+        .enumerate()
+        {
+            let x = 26 + 112 * i as i32;
+            if i != 0 {
+                c.rect(x, 110, 1, 43, 0, p.line)
+            }
+            text(x, 102, 112, 12, false, p.dim, DT_CENTER, label);
+            text(
+                x,
+                128,
+                112,
+                17,
+                true,
+                if i == 2 { color } else { p.ink },
+                DT_CENTER,
+                value,
+            );
+        }
     }
     text(
         20,
@@ -193,7 +241,19 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
             title,
         );
     }
-    if tab == Tab::Devices {
+    if only_short && !token {
+        text(20, 249, 348, 14, true, p.ink, DT_CENTER, "暂无周额度数据");
+        text(
+            20,
+            277,
+            348,
+            12,
+            false,
+            p.dim,
+            DT_CENTER,
+            "5 小时用量单独显示，不计入周统计。",
+        );
+    } else if tab == Tab::Devices {
         let tracking = intel::history() && u.profile.is_some() && r.saved;
         let activity = r
             .pattern
@@ -374,7 +434,32 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
         text(15, 322, 358, 12, false, p.dim, DT_CENTER, &note);
     }
     c.rect(18, 355, 352, 79, 16, fill);
-    let guide = plan.map(|p| p.guide(at));
+    let guide = if let Some(t) = automatic {
+        let note = if matches!(plan, Some(intel::Plan::Pace { .. })) && t.due() > at + 3600 {
+            format!("预计 {} 用卡，使用前会弹窗提醒。", local(t.due()))
+        } else {
+            "用卡前会提醒。额度已满会跳过，不会购买重置。".into()
+        };
+        let summary =
+            if let Some(p @ intel::Plan::Pace { .. }) = plan.filter(|_| t.due() > at + 3600) {
+                p.guide(at).1
+            } else {
+                format!(
+                    "{} · 提前 {} 分钟",
+                    redeem::status(u, at).unwrap_or_default(),
+                    u.cards.prefs.minutes
+                )
+            };
+        Some(("自动用卡", summary, note))
+    } else if only_short {
+        Some((
+            "5 小时",
+            format!("剩余 {}%", meters.five.unwrap_or_default()),
+            "当前只有短时额度，周预算和用卡计划已暂停。".into(),
+        ))
+    } else {
+        plan.map(|p| p.guide(at))
+    };
     let heading = guide.as_ref().map_or_else(|| intel::state(u), |v| v.0);
     text(31, 361, 95, 14, true, color, 0, heading);
     let pred = if stale {
@@ -404,7 +489,7 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
         p.dim,
         0,
         &if stale {
-            "正在等待有效的周额度数据。".into()
+            "正在等待有效的额度数据。".into()
         } else if let Some((_, _, advice)) = guide {
             advice
         } else {
@@ -413,6 +498,8 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
     );
     let footer = if stale {
         "预测暂不可用".into()
+    } else if only_short {
+        "等待可用的周额度数据".into()
     } else if matches!(plan, Some(intel::Plan::Pace { .. })) {
         if u.cards.view(at).partial {
             "仅参考已知的最早到期时间".into()
@@ -468,7 +555,7 @@ unsafe fn render(h: HWND) {
     };
     let dpi = ((dims.cx * 96 / W).min(dims.cy * 96 / H)).max(1);
     let dc = CreateCompatibleDC(null_mut());
-    let pix = smooth::render_pixels(dc, dims.cx, dims.cy, dpi, true, |c| {
+    let pix = smooth::render_pixels(dc, dims.cx, dims.cy, dpi, None, |c| {
         let d = DATA.lock().unwrap();
         paint(c, d.as_ref(), MODE.get());
     });
@@ -634,7 +721,11 @@ fn dashboard_preview() {
             reset: at + 3 * 86400 + 7200,
             updated: at,
             credits: "0".into(),
-            short: Some(63),
+            has_week: true,
+            short: Some(data::Window {
+                pct: 63,
+                reset: Some(at + 6810),
+            }),
             cards: Default::default(),
             report: Default::default(),
         };
@@ -684,7 +775,7 @@ fn dashboard_preview() {
             }
             LIGHT.store(matches!(name, "true" | "devices" | "ready"), Relaxed);
             let pixels =
-                smooth::render_pixels(dc, W * 2, H * 2, 192, true, |c| paint(c, Some(&u), tab));
+                smooth::render_pixels(dc, W * 2, H * 2, 192, None, |c| paint(c, Some(&u), tab));
             assert_eq!(pixels.len(), (W * H * 4) as usize);
             std::fs::write(
                 format!("target/panel-{name}.bgra"),

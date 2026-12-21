@@ -22,6 +22,7 @@ fn usage(s: Sample, r: Report) -> Usage {
         reset: s.reset,
         updated: s.at,
         credits: String::new(),
+        has_week: true,
         short: None,
         profile: Some(100001),
         cards: Default::default(),
