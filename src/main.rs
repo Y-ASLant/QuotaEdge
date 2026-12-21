@@ -737,6 +737,7 @@ unsafe extern "system" fn proc(h: HWND, msg: u32, wp: usize, lp: isize) -> isize
         redeem::FINISHED => redeem::finish(bar),
         WM_TIMER if wp == 11 => watch::poll(bar),
         update::NOTIFY => update::finish(bar),
+        WM_TIMER if wp == update::APPLY => update::finish(bar),
         WM_TIMER if wp == 10 => motion::tick(bar),
         WM_TIMER if wp == 9 => {
             if PET.load(Relaxed)

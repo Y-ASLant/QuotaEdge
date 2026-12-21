@@ -6,12 +6,14 @@ use std::{
     path::PathBuf,
     process::Command,
 };
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetCapture, IsWindowEnabled};
 use windows_sys::Win32::{
     Security::Cryptography::{BCryptHash, BCRYPT_SHA256_ALG_HANDLE},
     System::SystemInformation::GetSystemDirectoryW,
 };
 pub const NOTIFY: u32 = WM_APP + 42;
-const API: &str = "https://api.github.com/repos/zaixsen/QuotaEdge/releases/latest";
+const MANIFEST: &str =
+    "https://github.com/zaixsen/QuotaEdge/releases/latest/download/QuotaEdge-update.json";
 const ROOT: &str = "https://github.com/zaixsen/QuotaEdge/releases/download";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 static ACTIVE: AtomicBool = AtomicBool::new(false);
@@ -32,7 +34,7 @@ impl Release {
 }
 enum Event {
     Check(bool, Result<Option<Release>, String>),
-    Downloaded(Release, Result<PathBuf, String>),
+    Downloaded(bool, Release, Result<PathBuf, String>),
 }
 fn version(s: &str) -> Option<[u32; 3]> {
     let mut fields = s.split('.');
@@ -46,48 +48,77 @@ fn version(s: &str) -> Option<[u32; 3]> {
     }
     fields.next().is_none().then_some(nums)
 }
+fn unhex<const N: usize>(input: &str) -> Option<[u8; N]> {
+    if input.len() != N * 2 || !input.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut out = [0; N];
+    for (n, v) in out.iter_mut().enumerate() {
+        *v = u8::from_str_radix(&input[n * 2..n * 2 + 2], 16).ok()?;
+    }
+    Some(out)
+}
+fn authentic(r: &Release, signature: &str) -> bool {
+    use windows_sys::Win32::Security::Cryptography::{
+        BCryptDestroyKey, BCryptImportKeyPair, BCryptVerifySignature, BCRYPT_ECCPUBLIC_BLOB,
+        BCRYPT_ECDSA_P256_ALG_HANDLE,
+    };
+    let Some(public) = unhex::<72>(include_str!("update-public.hex").trim()) else {
+        return false;
+    };
+    let Some(sig) = unhex::<64>(signature) else {
+        return false;
+    };
+    let msg = format!("QuotaEdge-Windows-x64\n{}\n{}\n{}\n", r.v, r.size, r.hash);
+    let Some(hash) = digest(msg.as_bytes()) else {
+        return false;
+    };
+    unsafe {
+        let mut key = null_mut();
+        if BCryptImportKeyPair(
+            BCRYPT_ECDSA_P256_ALG_HANDLE,
+            null_mut(),
+            BCRYPT_ECCPUBLIC_BLOB,
+            &mut key,
+            public.as_ptr(),
+            72,
+            0,
+        ) != 0
+        {
+            return false;
+        }
+        let result = BCryptVerifySignature(key, null(), hash.as_ptr(), 32, sig.as_ptr(), 64, 0);
+        BCryptDestroyKey(key);
+        result == 0
+    }
+}
+// All URLs are derived from the pinned repository and canonical version.
+// The detached signature binds the product, platform, version, size and digest.
 fn parse(raw: &[u8], current: &str) -> Result<Option<Release>, String> {
-    let j: serde_json::Value =
-        serde_json::from_slice(raw).map_err(|_| "无法读取 GitHub 发布信息。")?;
-    if j["prerelease"] != false || j["draft"] != false {
-        return Ok(None);
-    }
-    let v = j["tag_name"]
-        .as_str()
-        .and_then(|s| s.strip_prefix('v'))
-        .ok_or("发布标签格式异常。")?;
-    let Some(latest) = version(v) else {
-        return Ok(None);
+    let j: serde_json::Value = serde_json::from_slice(raw).map_err(|_| "无法读取更新清单。")?;
+    let v = j["version"].as_str().ok_or("缺少更新版本。")?;
+    let latest = version(v).ok_or("更新版本无效。")?;
+    let r = Release {
+        v: v.to_owned(),
+        size: j["size"]
+            .as_u64()
+            .filter(|n| (1..=64 * 1024 * 1024).contains(n))
+            .ok_or("安装包大小异常。")? as usize,
+        hash: j["sha256"]
+            .as_str()
+            .filter(|s| unhex::<32>(s).is_some())
+            .ok_or("缺少有效的 SHA-256 校验值。")?
+            .to_owned(),
     };
-    if latest <= version(current.split('+').next().unwrap()).ok_or("当前版本号无效。")? {
-        return Ok(None);
+    if !authentic(&r, j["signature"].as_str().unwrap_or_default()) {
+        return Err("更新清单签名无效，已停止更新。".into());
     }
-    let mut r = Release {
-        v: v.into(),
-        size: 0,
-        hash: String::new(),
-    };
-    let assets = j["assets"].as_array().ok_or("发布信息缺少安装包列表。")?;
-    let Some(a) = assets
-        .iter()
-        .find(|a| a["name"] == r.filename() && a["state"] == "uploaded")
-    else {
-        return Ok(None);
-    };
-    if a["browser_download_url"] != r.url() {
-        return Err("安装包来源不符合预期。".into());
-    }
-    r.size = a["size"]
-        .as_u64()
-        .filter(|n| (1..=64 * 1024 * 1024).contains(n))
-        .ok_or("安装包大小异常。")? as usize;
-    r.hash = a["digest"]
-        .as_str()
-        .and_then(|s| s.strip_prefix("sha256:"))
-        .filter(|s| s.len() == 64 && s.bytes().all(|c| c.is_ascii_hexdigit()))
-        .ok_or("未找到安装包 SHA-256，已暂停更新。")?
-        .to_ascii_lowercase();
-    Ok(Some(r))
+    let current = version(current.split('+').next().unwrap()).ok_or("当前版本号无效。")?;
+    Ok((latest > current).then_some(r))
+}
+fn latest(current: &str) -> Result<Option<Release>, String> {
+    let raw = get(MANIFEST, 4096)?;
+    parse(&raw, current)
 }
 pub(super) fn get(url: &str, max: usize) -> Result<Vec<u8>, String> {
     let mut dir = [0u16; 1024];
@@ -174,29 +205,64 @@ fn download(r: &Release, root: PathBuf) -> Result<PathBuf, String> {
         .map_err(|_| "无法保存安装包。")?;
     Ok(file)
 }
+// If setup restores the previous build, don't immediately try it again
+// every time that build starts. A new release and manual checks bypass this.
+fn recent_attempt(record: &str, hash: &str, at: i64) -> bool {
+    record.split_once(' ').is_some_and(|(ts, prev)| {
+        prev == hash
+            && ts
+                .parse::<i64>()
+                .is_ok_and(|t| (0..6 * 3600).contains(&at.saturating_sub(t)))
+    })
+}
+fn attempt_path() -> PathBuf {
+    path().join(if installed() {
+        "last-install"
+    } else {
+        "last-portable-install"
+    })
+}
+fn installed() -> bool {
+    let Some(local) = std::env::var_os("LOCALAPPDATA") else {
+        return false;
+    };
+    let dest = PathBuf::from(local)
+        .join("Programs")
+        .join("Quota Edge")
+        .join("quota-edge.exe");
+    std::env::current_exe().is_ok_and(|p| p.as_os_str().eq_ignore_ascii_case(dest.as_os_str()))
+}
 fn enabled() -> bool {
     !path().join("no-autoupdate").exists()
+        && (installed() || path().join("portable-autoupdate").exists())
 }
 pub fn toggle() {
-    let f = path().join("no-autoupdate");
-    let _ = fs::create_dir_all(path());
+    let dir = path();
+    let _ = fs::create_dir_all(&dir);
     if enabled() {
-        let _ = fs::write(f, b"off");
+        let _ = fs::write(dir.join("no-autoupdate"), b"off");
     } else {
-        let _ = fs::remove_file(f);
+        if !installed() {
+            let _ = fs::write(dir.join("portable-autoupdate"), b"on");
+        }
+        let _ = fs::remove_file(dir.join("no-autoupdate"));
     }
 }
+fn status(label: &str) {
+    let _ = fs::create_dir_all(path());
+    let _ = fs::write(
+        path().join("update-status.txt"),
+        format!("{} {} {label}", now(), VERSION),
+    );
+}
 pub unsafe fn menu(m: HMENU) {
+    let busy = ACTIVE.load(Relaxed);
     AppendMenuW(
         m,
-        if ACTIVE.load(Relaxed) {
-            MF_GRAYED
-        } else {
-            MF_STRING
-        },
+        if busy { MF_GRAYED } else { MF_STRING },
         20,
-        if ACTIVE.load(Relaxed) {
-            w!("正在检查或下载更新…")
+        if busy {
+            w!("正在检查或更新…")
         } else {
             w!("检查更新…")
         },
@@ -205,7 +271,7 @@ pub unsafe fn menu(m: HMENU) {
         m,
         if enabled() { MF_CHECKED } else { MF_STRING },
         21,
-        w!("自动检查更新"),
+        w!("自动下载并安装更新"),
     );
 }
 fn run(h: HWND, job: impl FnOnce() -> Event + Send + 'static) {
@@ -221,12 +287,7 @@ pub fn check(h: HWND, manual: bool) {
     if (!manual && !enabled()) || ACTIVE.swap(true, Relaxed) {
         return;
     }
-    run(h, move || {
-        Event::Check(
-            manual,
-            get(API, 1024 * 1024).and_then(|data| parse(&data, VERSION)),
-        )
-    });
+    run(h, move || Event::Check(manual, latest(VERSION)));
 }
 unsafe fn message(h: HWND, s: &str, flags: u32) -> i32 {
     let text: Vec<_> = s.encode_utf16().chain(Some(0)).collect();
@@ -263,72 +324,108 @@ fn launch(r: &Release, file: &PathBuf) -> Result<(), String> {
             fs::copy(src, backup.join(key)).map_err(|_| "无法保存设置备份。")?;
         }
     }
-    Command::new(file)
-        .current_dir(file.parent().unwrap())
-        .spawn()
-        .map_err(|_| "启动安装程序失败。")?;
+    let mut command = Command::new(file);
+    command
+        .current_dir(file.parent().ok_or("安装包路径异常。")?)
+        .args(["/S", "/UPDATE"]);
+    if !installed() {
+        // NSIS requires the unquoted /D argument to come last, even with spaces.
+        if me.file_name() != Some(std::ffi::OsStr::new("quota-edge.exe")) {
+            return Err("便携版请保留 quota-edge.exe 文件名后再更新。".into());
+        }
+        let parent = me.parent().ok_or("无法定位便携版目录。")?;
+        let mut dest = std::ffi::OsString::from("/D=");
+        dest.push(parent);
+        command.arg("/PORTABLE").raw_arg(dest);
+    }
+    fs::write(attempt_path(), format!("{} {}", now(), r.hash)).map_err(|_| "无法保存更新状态。")?;
+    if command.spawn().is_err() {
+        let _ = fs::remove_file(attempt_path());
+        return Err("启动更新失败，原程序将继续运行。".into());
+    }
     Ok(())
 }
+const RETRY_MS: u32 = 15 * 60 * 1000;
+pub const APPLY: usize = 16;
+unsafe fn failed(h: HWND, manual: bool, e: &str) {
+    status("retry");
+    if manual {
+        message(h, e, MB_OK | MB_ICONWARNING);
+    } else if enabled() {
+        SetTimer(h, 7, RETRY_MS, None);
+    }
+}
+unsafe fn can_restart(h: HWND, manual: bool) -> bool {
+    !BUSY.load(Relaxed)
+        && !redeem::busy_for_update()
+        && !slider::active()
+        && (manual || !overview::visible())
+        && IsWindowEnabled(h) != 0
+        && GetCapture().is_null()
+        && (manual || IsWindowVisible(TIP.load(Relaxed)) == 0)
+        && !desktop::menu_active()
+}
 pub unsafe fn finish(h: HWND) {
-    let event = RESULT.lock().unwrap().take();
-    let Some(ev) = event else { return };
+    KillTimer(h, APPLY);
+    let Some(ev) = RESULT.lock().unwrap().take() else {
+        return;
+    };
     match ev {
         Event::Check(manual, res) => {
-            let status = match &res {
-                Ok(Some(_)) => "available",
-                Ok(None) => "current",
-                Err(_) => "retry",
-            };
-            let _ = fs::create_dir_all(path());
-            let _ = fs::write(
-                path().join("update-status.txt"),
-                format!("{} {} {}", now(), VERSION, status),
-            );
             if manual || enabled() {
                 match res {
+                    Ok(Some(r))
+                        if !manual
+                            && fs::read_to_string(attempt_path())
+                                .is_ok_and(|s| recent_attempt(&s, &r.hash, now())) =>
+                    {
+                        status("retry-later");
+                    }
                     Ok(Some(r)) => {
-                        let dismissed = path().join("update-reminder");
-                        let marker = format!("{}:{}", r.v, now() / 86400);
-                        if manual || fs::read_to_string(&dismissed).ok().as_deref() != Some(&marker)
-                        {
-                            let note=format!("发现 Windows 正式版 v{}（{} KB）\n当前为 v{}，是否下载并启动安装？\n\n程序会先备份当前版本，校验通过后退出并打开安装向导。",r.v,r.size.div_ceil(1024),VERSION);
-                            if message(h, &note, MB_YESNO | MB_ICONINFORMATION | MB_DEFBUTTON2)
-                                == IDYES
-                            {
-                                run(h, move || {
-                                    let res = download(&r, path().join("updates"));
-                                    Event::Downloaded(r, res)
-                                });
-                                return;
-                            }
-                            let _ = fs::write(dismissed, marker);
+                        status("available");
+                        let note=format!("发现 Windows 正式版 v{}，当前为 v{}。\n\n立即下载、校验并自动重启 Quota Edge？设置和记录将保留。",r.v,VERSION);
+                        if !manual || message(h, &note, MB_YESNO | MB_ICONINFORMATION) == IDYES {
+                            status("downloading");
+                            run(h, move || {
+                                let res = download(&r, path().join("updates"));
+                                Event::Downloaded(manual, r, res)
+                            });
+                            return;
                         }
                     }
-                    Ok(None) if manual => {
-                        message(
-                            h,
-                            &format!("当前版本 v{}\n未发现更新的 Windows 正式版。", VERSION),
-                            MB_OK | MB_ICONINFORMATION,
-                        );
+                    Ok(None) => {
+                        status("current");
+                        if manual {
+                            message(
+                                h,
+                                &format!("当前版本 v{}\n未发现更新的 Windows 正式版。", VERSION),
+                                MB_OK | MB_ICONINFORMATION,
+                            );
+                        }
                     }
-                    Err(e) if manual => {
-                        message(h, &e, MB_OK | MB_ICONWARNING);
-                    }
-                    _ => {}
+                    Err(e) => failed(h, manual, &e),
                 }
             }
         }
-        Event::Downloaded(r, res) => match res {
-            Err(e) => {
-                message(h, &e, MB_OK | MB_ICONWARNING);
-            }
+        Event::Downloaded(manual, r, res) => match res {
+            Err(e) => failed(h, manual, &e),
             Ok(file) => {
-                // Release the single-instance window before the installer checks for it.
-                DestroyWindow(h);
-                if let Err(e) = launch(&r, &file) {
-                    message(null_mut(), &e, MB_OK | MB_ICONERROR);
-                    if let Ok(me) = std::env::current_exe() {
-                        let _ = Command::new(me).spawn();
+                if !manual && !enabled() {
+                    status("cancelled");
+                    let _ = fs::remove_file(file);
+                } else if !can_restart(h, manual) {
+                    status("waiting");
+                    *RESULT.lock().unwrap() = Some(Event::Downloaded(manual, r, Ok(file)));
+                    SetTimer(h, APPLY, 5000, None);
+                    return;
+                } else {
+                    match launch(&r, &file) {
+                        Ok(()) => {
+                            status("installing");
+                            DestroyWindow(h);
+                            return;
+                        }
+                        Err(e) => failed(h, manual, &e),
                     }
                 }
             }
@@ -347,24 +444,58 @@ mod tests {
         }
     }
     #[test]
+    fn rollback_cooldown() {
+        assert!(recent_attempt("1234 abc", "abc", 1240));
+        assert!(!recent_attempt("1234 abc", "xyz", 1240));
+        assert!(!recent_attempt("1234 abc", "abc", 1234 + 6 * 3600));
+        assert!(!recent_attempt("broken", "abc", 1234));
+    }
+    #[test]
     fn release_rules() {
-        let mut j = serde_json::json!({"tag_name":"v2.0.0","draft":false,"prerelease":false,"assets":[{"state":"uploaded","size":99,"name":"QuotaEdge-2.0.0-x64-Setup.exe","browser_download_url":format!("{ROOT}/v2.0.0/QuotaEdge-2.0.0-x64-Setup.exe"),"digest":format!("sha256:{}","0".repeat(64))}]});
-        let test = |j: &serde_json::Value, v: &str| parse(&serde_json::to_vec(j).unwrap(), v);
-        assert!(test(&j, "1.1.1+local").unwrap().is_some());
-        assert!(test(&j, "2.0.0+local").unwrap().is_none());
-        j["prerelease"] = true.into();
-        assert!(test(&j, "1.1.0").unwrap().is_none());
-        j["prerelease"] = false.into();
-        j["assets"][0]["browser_download_url"] = "https://example.org".into();
-        assert!(test(&j, "1.1.0").is_err());
-        j["assets"][0]["name"] = "QuotaEdge-macOS-Universal.zip".into();
-        assert!(test(&j, "1.1.0").unwrap().is_none());
+        let mut j = serde_json::json!({"version":"1.5.0","size":132,"sha256":"0".repeat(64),"signature":"0".repeat(128)});
+        for field in ["1.5.0", "../2.0.0", "1.5.0-beta", "3.2.1", "9.0.1+dev"] {
+            j["version"] = field.into();
+            assert!(parse(&serde_json::to_vec(&j).unwrap(), "1.4.0").is_err());
+        }
+        assert!(unhex::<32>(&"aa".repeat(32)).is_some());
+        assert!(unhex::<32>(&"gg".repeat(32)).is_none());
+        assert!(unhex::<32>(&"11".repeat(31)).is_none());
+    }
+    // Accept the actual release artifact with the pinned production key. This
+    // uses local files only and never launches an installer.
+    #[test]
+    fn signed_package() {
+        let Some(dir) = std::env::var_os("QUOTA_TEST_PACKAGE").map(PathBuf::from) else {
+            return;
+        };
+        let raw = fs::read(dir.join("QuotaEdge-update.json")).unwrap();
+        let r = parse(&raw, "1.4.0").unwrap().unwrap();
+        assert_eq!(r.v, VERSION);
+        assert!(parse(&raw, VERSION).unwrap().is_none());
+        assert!(parse(&raw, "99.0.0").unwrap().is_none());
+        let mut installer = fs::read(dir.join(r.filename())).unwrap();
+        assert!(valid(&installer, &r));
+        installer[66] ^= 1;
+        assert!(!valid(&installer, &r));
+        for (key, bad) in [
+            ("version", "2.9.1".into()),
+            ("sha256", "a".repeat(64).into()),
+            ("size", serde_json::json!(r.size + 1)),
+            ("signature", "e".repeat(128).into()),
+        ] {
+            let mut v: serde_json::Value = serde_json::from_slice(&raw).unwrap();
+            v[key] = bad;
+            assert!(parse(&serde_json::to_vec(&v).unwrap(), "1.0.0").is_err());
+        }
+        println!(
+            "Verified signed local update {} and rejected modified payloads",
+            r.v
+        );
     }
     #[test]
     #[ignore]
     fn live_download() {
-        let data = get(API, 1048576).unwrap();
-        let r = parse(&data, "0.0.0").unwrap().unwrap();
+        let r = latest("0.0.0").unwrap().unwrap();
         let file = download(&r, std::env::current_dir().unwrap().join("test-download")).unwrap();
         let mut b = fs::read(file).unwrap();
         assert!(valid(&b, &r));
@@ -375,9 +506,9 @@ mod tests {
 }
 #[test]
 fn update_toggle() {
-    assert!(enabled());
+    let before = enabled();
     toggle();
-    assert!(!enabled());
+    assert_ne!(before, enabled());
     toggle();
-    assert!(enabled());
+    assert_eq!(before, enabled());
 }

@@ -268,6 +268,18 @@ fn step(t: Ticket, at: i64, updated: i64, spend: bool, armed: Option<(Ticket, i6
 unsafe fn later(bar: HWND, seconds: i64) {
     SetTimer(bar, TIMER, (seconds.clamp(1, 600) * 1000) as u32 + 80, None);
 }
+// Defer an update if a card is being edited or redeemed, or is about to be used.
+pub fn busy_for_update() -> bool {
+    if EDITING.get() || ACTIVE.get().is_some() || ARMED.get().is_some() {
+        return true;
+    }
+    let at = now();
+    DATA.lock()
+        .unwrap()
+        .as_ref()
+        .and_then(|u| ticket(u, at))
+        .is_some_and(|t| FINISHED_CARD.get() != Some(t) && (t.due() - at).abs() <= 180)
+}
 pub unsafe fn disarm() {
     ARMED.set(None);
     watch::notice::close_warning();

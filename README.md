@@ -2,23 +2,28 @@
 
 在 Windows 桌面边缘看 Codex 还剩多少额度。**悬停看重置倒计时，双击看用量分析**，不用反复打开用量页。
 
-[下载 Windows 1.4.0 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.4.0/QuotaEdge-1.4.0-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.4.0) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
+[下载 Windows 1.5.0 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/QuotaEdge-1.5.0-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.5.0) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
 
 ![深浅色圆环与剩余额度，演示数据](docs/rings.png)
 
 ## 快速开始
 
 1. 在 Windows 10/11 x64 上安装并登录 Codex。安装包只包含 Quota Edge。
-2. 运行 [QuotaEdge-1.4.0-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.4.0/QuotaEdge-1.4.0-x64-Setup.exe)。安装包未签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.4.0/SHA256SUMS.txt) 核对。
+2. 运行 [QuotaEdge-1.5.0-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/QuotaEdge-1.5.0-x64-Setup.exe)。安装包没有 Windows Authenticode 证书签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.0/SHA256SUMS.txt) 核对。
 3. 启动后自动读取 Codex 的用量数据，无需再输入 API Key、密码或 Cookie。右键选择「启动与更新 → 开机自启」可在登录时启动，首次安装默认关闭。
 
-**从 1.3.0 升级**　右键悬浮窗或托盘图标，选择「启动与更新 → 检查更新…」。手动安装时先从托盘退出旧版，已有皮肤和位置会保留。
+## Windows 1.5.0 自动更新
 
-「自动检查更新」默认开启，启动约 18 秒后检查 GitHub 最新正式版，之后每 6 小时检查一次。也可以右键选择「启动与更新 → 检查更新…」。确认后程序下载并校验安装包，备份当前版本，再启动安装向导。仅推送源码不会触发更新提示。
+**安装版默认自动更新。** 启动约 18 秒后检查 GitHub 最新正式版，之后每 6 小时检查一次。发现新版后，客户端在后台下载，验证签名、文件大小和 SHA-256，备份原程序，静默安装并重启。位置、皮肤、自动用卡设置和历史记录都保留。常规检查失败会在约 15 分钟后重试。
 
-以下功能介绍适用于 Windows 版。标注「开发版」的功能已包含在 `main` 分支源码中，尚未包含在上方的 1.4.0 安装包中。
+- **从 1.4.0 等旧版升级**　旧版仍需确认一次。右键选择「启动与更新 → 检查更新…」并完成安装向导。若旧版检查失败，可以退出旧版后运行上方安装包。1.5.0 起可自动安装后续正式版。
+- **控制更新**　右键打开「启动与更新 → 自动下载并安装更新」。之前已关闭自动检查的用户会保留关闭状态。手动点击「检查更新…」仍会在更新前询问。便携版默认关闭自动更新，开启后会在原目录替换 `quota-edge.exe`，请保留原文件名和目录写权限。
+- **避开使用中的操作**　自动更新会等你关闭用量面板、菜单或设置，在自动用卡提醒和执行期间也会暂缓。安装时若替换或启动失败，安装程序会尝试恢复原程序。备份位于 `%LOCALAPPDATA%\QuotaEdge\backup`。
+- **更新来源**　客户端直接读取 [GitHub 正式版更新清单](https://github.com/zaixsen/QuotaEdge/releases/latest/download/QuotaEdge-update.json)，通过内置公钥验证 Windows 版本、大小和文件摘要。只推送源码不会触发更新。
 
-## 5 小时与每周额度（开发版）
+以下功能适用于 Windows 版。
+
+## 5 小时与每周额度
 
 Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和本周剩余额度。两项各自按余额着色，主数字显示 5 小时剩余百分比。把鼠标移到悬浮窗上，可查看两项百分比、倒计时和本地重置时间。
 
@@ -32,7 +37,7 @@ Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和�
 
 上图使用模拟数据，5 小时还剩 32%，本周还剩 78%。只有一项额度时，桌面自动切回单环或单条，数字对应当前可用的那一项。双击打开「用量分析」，未提供的额度标为「—」。程序在已知的额度重置时间到达时会再查询一次，周预算只参考周额度。
 
-## Windows 1.4.0 新功能
+## 用量分析与多设备记录
 
 双击悬浮窗，或在悬停弹窗中点击「用量分析」。下图左侧是临期用卡计划，右侧是换电脑后的补记明细，两组数据均为演示。
 
@@ -68,7 +73,7 @@ Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和�
 - 手动模式下，进入自然重置前的最后 6 小时后建议等待重置。有即将到来的额外重置预告时会提示先核对到账情况。
 - 未知到期时间或长期有效的卡不生成提前用完的目标。若只返回部分卡片详情，计划只参考已知到期时间。
 
-### 到期前自动用卡（Windows 开发版）
+### 到期前自动用卡
 
 右键悬浮窗或托盘图标，打开 **用量与提醒 → 临期自动用卡**，勾选开启，填写提前分钟数并保存。也可以点击悬停面板中的「重置卡」。新账号默认关闭，提前时间默认 10 分钟，可填 1 至 1440。打开设置可预览下一次计划时间。
 
@@ -92,7 +97,7 @@ Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和�
 | 右键 → 外观与动效 | 切换龙娘、空心圆环或竖向进度条，管理皮肤、配色和动画 |
 | 右键 → 大小与位置 | 用一个滑块在 70% 到 180% 之间调节大小，锁定位置或移到右侧中间 |
 | 右键 → 用量与提醒 | 打开分析、设置临期自动用卡、控制智能提醒、管理本机记录、跟踪重置公告 |
-| 右键 → 启动与更新 | 设置开机自启、检查更新或管理自动检查 |
+| 右键 → 启动与更新 | 设置开机自启、检查更新或开关自动安装 |
 
 ### 重置卡到期倒计时
 
@@ -165,3 +170,19 @@ makensis /INPUTCHARSET UTF8 setup.nsi
 ```
 
 可选的 `cargo test --locked --release -- --include-ignored --skip live_download --skip live_feed --test-threads=1` 会跳过联网测试，短暂打开测试窗口，并在当前目录生成模拟数据预览文件。正式程序在 `target\release\quota-edge.exe`。依赖许可见 [第三方声明](THIRD-PARTY-NOTICES.txt)。
+
+### 发布 Windows 更新
+
+维护者在同一个 Windows 签名账号下同步更新 `Cargo.toml`、`Cargo.lock` 和 `setup.nsi` 中的版本。按上面步骤构建后，用 PowerShell 生成更新清单并核验安装包。
+
+```powershell
+$version = '1.5.0'
+$out = Join-Path $PWD "target\publish-$version"
+New-Item -ItemType Directory -Path $out -Force | Out-Null
+Copy-Item -LiteralPath ".\QuotaEdge-$version-x64-Setup.exe" -Destination $out -Force
+.\tools\sign-update.ps1 -OutputDirectory $out
+$env:QUOTA_TEST_PACKAGE = $out
+cargo test --locked --release --offline update::tests::signed_package -- --nocapture
+```
+
+将安装包、`QuotaEdge-update.json` 和 `SHA256SUMS.txt` 一起上传到对应的 `vX.Y.Z` 正式 Release 并设为 Latest。请保留 Windows 用户密钥存储中的 `QuotaEdge.Windows.Update.v1`，仅公钥 `src/update-public.hex` 随源码分发。更换签名密钥前需要先通过旧密钥发布支持新公钥的过渡版本。

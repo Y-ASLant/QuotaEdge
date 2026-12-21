@@ -568,6 +568,9 @@ pub unsafe fn redraw() {
         render(h)
     }
 }
+pub fn visible() -> bool {
+    !WINDOW.get().is_null()
+}
 pub unsafe fn close() {
     let h = WINDOW.get();
     if !h.is_null() {

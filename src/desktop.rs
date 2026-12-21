@@ -366,13 +366,19 @@ unsafe fn build_menu(visible: bool) -> (HMENU, Vec<String>) {
     AppendMenuW(m, MF_STRING, 3, w!("退出 Quota Edge"));
     (m, skins)
 }
+thread_local! {static MENU_OPEN:Cell<bool>=const{Cell::new(false)};}
+pub fn menu_active() -> bool {
+    MENU_OPEN.get()
+}
 pub unsafe fn menu(h: HWND) {
+    MENU_OPEN.set(true);
     hide_tip(h);
     let (m, skins) = build_menu(IsWindowVisible(h) != 0);
     let pt = cursor();
     SetForegroundWindow(h);
     let id = TrackPopupMenu(m, TPM_RETURNCMD | TPM_RIGHTBUTTON, pt.x, pt.y, 0, h, null());
     DestroyMenu(m);
+    MENU_OPEN.set(false);
     PostMessageW(h, WM_NULL, 0, 0);
     match id {
         1 => refresh(h),
@@ -434,7 +440,10 @@ pub unsafe fn menu(h: HWND) {
             overview::redraw();
         }
         20 => update::check(h, true),
-        21 => update::toggle(),
+        21 => {
+            update::toggle();
+            update::check(h, false);
+        }
         22..=24 => skin::theme(h, id - 22),
         9 | 10 | 11 | 12 | 100..=131 => {
             let id = if id == 9 || id == 10 {

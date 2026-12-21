@@ -1,9 +1,9 @@
 [package]
 name="quota-edge"
-version="1.4.0"
+version="1.5.0"
 license="MIT"
 repository="https://github.com/zaixsen/QuotaEdge"
-description="A compact Windows edge meter for Codex weekly usage"
+description="A compact Windows desktop meter for Codex five-hour and weekly usage"
 edition="2021"
 
 [dependencies]
