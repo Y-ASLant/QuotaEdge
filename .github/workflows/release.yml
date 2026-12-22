@@ -1,0 +1,119 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  release:
+    runs-on: windows-latest
+
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Install Rust 1.88
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: 1.88.0-x86_64-pc-windows-msvc
+
+      - name: Validate release tag
+        id: version
+        shell: pwsh
+        env:
+          RELEASE_TAG: ${{ github.ref_name }}
+        run: |
+          $tag = $env:RELEASE_TAG
+          if ($tag -notmatch '^v\d+\.\d+\.\d+$') {
+            throw "Release tags must look like v1.2.3; got '$tag'."
+          }
+          $version = $tag.Substring(1)
+          $cargoVersion = (Select-String -Path Cargo.toml -Pattern '^version\s*=\s*"([^"]+)"$').Matches.Groups[1].Value
+          $nsiVersion = (Select-String -Path setup.nsi -Pattern '^!define VERSION "([^"]+)"$').Matches.Groups[1].Value
+          if ($cargoVersion -ne $version -or $nsiVersion -ne $version) {
+            throw "Tag $tag does not match Cargo.toml ($cargoVersion) and setup.nsi ($nsiVersion)."
+          }
+          "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
+          "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Generate release summary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          $notes = gh api --method POST "repos/$env:REPOSITORY/releases/generate-notes" `
+            -f tag_name="$env:RELEASE_TAG" | ConvertFrom-Json
+          $body = [string]$notes.body
+          if ($body -match '(?m)^\* .+') {
+            Set-Content -LiteralPath release-notes.md -Value $body -Encoding utf8
+            exit 0
+          }
+
+          $previous = git tag --sort=-version:refname |
+            Where-Object { $_ -ne $env:RELEASE_TAG } |
+            Select-Object -First 1
+          if ($previous) {
+            $changes = @(git log "$previous..$env:RELEASE_TAG" --no-merges --pretty=format:'- %s (`%h`)')
+          } else {
+            $changes = @(git log $env:RELEASE_TAG -n 20 --no-merges --pretty=format:'- %s (`%h`)')
+          }
+          if (-not $changes) {
+            $changes = @('- Release artifacts built automatically from this tag.')
+          }
+          @(
+            '## 变更摘要'
+            ''
+            $changes
+            ''
+            $body
+          ) | Set-Content -LiteralPath release-notes.md -Encoding utf8
+
+      - name: Build executable
+        run: cargo build --locked --release
+
+      - name: Install NSIS
+        shell: pwsh
+        run: choco install nsis --yes --no-progress
+
+      - name: Build installer and checksums
+        shell: pwsh
+        run: |
+          $makensis = @(
+            (Join-Path $env:ProgramFiles 'NSIS\makensis.exe'),
+            (Join-Path ${env:ProgramFiles(x86)} 'NSIS\makensis.exe')
+          ) | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+          if (-not $makensis) { throw 'NSIS was not installed.' }
+          & $makensis /INPUTCHARSET UTF8 setup.nsi
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+          $out = Join-Path $PWD 'release'
+          New-Item -ItemType Directory -Path $out -Force | Out-Null
+          $installer = "QuotaEdge-$env:RELEASE_VERSION-x64-Setup.exe"
+          Copy-Item -LiteralPath $installer -Destination (Join-Path $out $installer)
+          Copy-Item -LiteralPath LICENSE -Destination (Join-Path $out LICENSE)
+          Copy-Item -LiteralPath THIRD-PARTY-NOTICES.txt -Destination (Join-Path $out THIRD-PARTY-NOTICES.txt)
+          $hash = (Get-FileHash -LiteralPath (Join-Path $out $installer) -Algorithm SHA256).Hash.ToLowerInvariant()
+          "$hash  $installer" | Set-Content -LiteralPath (Join-Path $out 'SHA256SUMS.txt') -Encoding ascii
+
+      - name: Create GitHub release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Quota Edge ${{ github.ref_name }}
+          draft: true
+          body_path: release-notes.md
+          files: |
+            release/QuotaEdge-${{ steps.version.outputs.version }}-x64-Setup.exe
+            release/SHA256SUMS.txt
+            release/LICENSE
+            release/THIRD-PARTY-NOTICES.txt
