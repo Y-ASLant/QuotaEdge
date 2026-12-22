@@ -11,13 +11,20 @@ use std::{
 use std::{sync::mpsc, time::Duration};
 #[path = "redeem_dialog.rs"]
 mod dialog;
-pub use dialog::settings;
+pub use dialog::{dismiss_panel, panel_key, panel_open, settings};
 
 pub const TIMER: usize = 15;
 pub const FINISHED: u32 = WM_APP + 47;
 const WARN: i64 = 60;
 const MIN_NOTICE: i64 = 15;
-const MAX_MINUTES: u32 = 1440;
+const MAX_MINUTES: u32 = 12 * 60;
+pub fn lead_time(minutes: u32) -> String {
+    match (minutes / 60, minutes % 60) {
+        (0, m) => format!("{m} 分钟"),
+        (h, 0) => format!("{h} 小时"),
+        (h, m) => format!("{h} 小时 {m} 分钟"),
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Prefs {
@@ -49,7 +56,8 @@ fn decode(s: &str) -> Option<Prefs> {
     };
     let minutes = minutes.parse().ok()?;
     let skipped = skipped.parse().ok()?;
-    if !(1..=MAX_MINUTES).contains(&minutes) || skipped < 0 {
+    // Keep existing 24-hour settings intact until the user saves the new slider.
+    if !(1..=1440).contains(&minutes) || skipped < 0 {
         return None;
     }
     Some(Prefs {

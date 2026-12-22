@@ -35,6 +35,14 @@ fn amount(n: Option<u64>) -> String {
 fn percent(v: Option<i64>) -> String {
     v.map_or("—".into(), |n| format!("{n}%"))
 }
+// Fit the narrow hover row and the 112 px dashboard column.
+fn compact_lead(m: u32) -> String {
+    match (m / 60, m % 60) {
+        (0, n) => format!("{n}分"),
+        (h, 0) => format!("{h}小时"),
+        (h, n) => format!("{h}时{n}分"),
+    }
+}
 pub fn inline(u: &Usage) -> String {
     if intel::stale(u) {
         return "请刷新".into();
@@ -42,7 +50,7 @@ pub fn inline(u: &Usage) -> String {
     if redeem::ticket(u, now()).is_some()
         && !matches!(intel::plan(u, now()), Some(intel::Plan::Pace { .. }))
     {
-        return format!("提前 {} 分钟用卡", u.cards.prefs.minutes);
+        return format!("提前{}用卡", compact_lead(u.cards.prefs.minutes));
     }
     if u.meters(now()).week.is_none() {
         return "仅 5 小时额度".into();
@@ -172,9 +180,10 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
                 Some(intel::Plan::Pace { next_day, .. }) => {
                     ("未来 24h 目标", format!("{next_day}%"))
                 }
-                _ if automatic.is_some() => {
-                    ("临期自动用卡", format!("提前 {} 分", u.cards.prefs.minutes))
-                }
+                _ if automatic.is_some() => (
+                    "临期自动用卡",
+                    format!("提前{}", compact_lead(u.cards.prefs.minutes)),
+                ),
                 Some(intel::Plan::Prepare(_)) => ("用卡前剩余", format!("{}%", u.pct)),
                 Some(intel::Plan::Redeem(_)) => ("下一步", "手动用卡".into()),
                 Some(intel::Plan::Hold { .. }) => ("下一步", "等周重置".into()),
@@ -445,9 +454,9 @@ unsafe fn paint(c: &Canvas, u: Option<&Usage>, tab: Tab) {
                 p.guide(at).1
             } else {
                 format!(
-                    "{} · 提前 {} 分钟",
+                    "{} · 提前{}",
                     redeem::status(u, at).unwrap_or_default(),
-                    u.cards.prefs.minutes
+                    compact_lead(u.cards.prefs.minutes)
                 )
             };
         Some(("自动用卡", summary, note))

@@ -163,6 +163,7 @@ pub unsafe fn hide_tip(h: HWND) {
     ShowWindow(TIP.load(Relaxed), SW_HIDE);
 }
 pub unsafe fn down(h: HWND) {
+    redeem::dismiss_panel();
     if LOCK.load(Relaxed) {
         motion::play(h, 5);
         refresh(h);
@@ -193,7 +194,7 @@ pub unsafe fn motion(h: HWND, tip: HWND) {
             0,
             SWP_NOACTIVATE | SWP_NOSIZE,
         );
-    } else if IsWindowVisible(tip) == 0 {
+    } else if IsWindowVisible(tip) == 0 && !redeem::panel_open() {
         SetTimer(h, 4, 130, None);
     }
 }
@@ -228,6 +229,9 @@ pub unsafe fn cancel(h: HWND) {
 }
 pub unsafe fn hover(h: HWND, tip: HWND) {
     KillTimer(h, 4);
+    if redeem::panel_open() {
+        return;
+    }
     if IsWindowVisible(h) != 0 && PtInRect(&bounds(h), cursor()) != 0 && DRAG.get().is_none() {
         reveal(h, tip);
     }
@@ -302,6 +306,7 @@ unsafe fn startup(toggle: bool) -> bool {
     enabled
 }
 pub unsafe fn toggle(h: HWND) {
+    redeem::dismiss_panel();
     overview::close();
     hide_tip(h);
     if IsWindowVisible(h) != 0 {
@@ -391,6 +396,7 @@ pub fn menu_active() -> bool {
     MENU_OPEN.get()
 }
 pub unsafe fn menu(h: HWND) {
+    redeem::dismiss_panel();
     MENU_OPEN.set(true);
     hide_tip(h);
     let (m, skins) = build_menu(IsWindowVisible(h) != 0);

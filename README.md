@@ -2,24 +2,30 @@
 
 在 Windows 桌面边缘看 Codex 还剩多少额度。**悬停看重置倒计时，双击看用量分析**，不用反复打开用量页。
 
-[下载 Windows 1.5.1 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/QuotaEdge-1.5.1-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.5.1) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
+[下载 Windows 1.5.2 x64 安装包](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.2/QuotaEdge-1.5.2-x64-Setup.exe) · [发布说明与校验文件](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.5.2) · [macOS 预览版](https://github.com/zaixsen/QuotaEdge/releases/tag/v1.2.0-beta.1) · [MIT 许可](LICENSE) · [官方用量页](https://chatgpt.com/codex/settings/usage)
 
 ![深浅色圆环与剩余额度，演示数据](docs/rings.png)
 
 ## 快速开始
 
 1. 在 Windows 10/11 x64 上安装并登录 Codex。安装包只包含 Quota Edge。
-2. 运行 [QuotaEdge-1.5.1-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/QuotaEdge-1.5.1-x64-Setup.exe)。安装包没有 Windows Authenticode 证书签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.1/SHA256SUMS.txt) 核对。
+2. 运行 [QuotaEdge-1.5.2-x64-Setup.exe](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.2/QuotaEdge-1.5.2-x64-Setup.exe)。安装包没有 Windows Authenticode 证书签名，可用 PowerShell 的 `Get-FileHash` 与 [SHA256SUMS.txt](https://github.com/zaixsen/QuotaEdge/releases/download/v1.5.2/SHA256SUMS.txt) 核对。
 3. 启动后自动读取 Codex 的用量数据，无需再输入 API Key、密码或 Cookie。右键选择「启动与更新 → 开机自启」可在登录时启动，首次安装默认关闭。
 
-## Windows 1.5.1 · 悬浮窗自动恢复
+## Windows 1.5.2 · 在悬浮球旁设置自动用卡
+
+把鼠标移到悬浮球上，点击「重置卡」，就能在旁边打开设置面板。用开关启用临期自动用卡，拖动滑块时，面板会同步显示预计用卡时间。比如重置卡在 12:00 到期，选「1 小时 30 分钟」就会看到计划时间 10:30。
+
+点击「保存」应用改动。点面板外、按 Esc 或点击「取消」会保留原设置。[查看滑块刻度、用卡提醒与跳过方式](#到期前自动用卡)
+
+**已开启自动更新的 1.5.0 和 1.5.1 用户**会在下次检查时收到新版。想立即升级，可右键托盘图标，选择「启动与更新 → 检查更新…」。
+
+### 悬浮窗自动恢复
 
 修复了龙娘和额度圆环偶尔一起消失、双击原位置却还能打开用量分析的问题。空心圆环、竖条和自定义皮肤也使用这套恢复机制。
 
 - Windows 拒绝绘制透明窗口时，程序会重建透明图层并重试当前帧。悬停或双击也会重新绘制悬浮窗。
 - 电脑唤醒、解锁、切换显示器或更改缩放后，程序会按已保存的位置和大小重新贴边，恢复置顶和动画。通过托盘手动隐藏的悬浮窗会保持隐藏。
-
-**已安装 1.5.0 并开启自动更新的用户**会在下次检查时收到 1.5.1。想立即升级，可右键托盘图标，选择「启动与更新 → 检查更新…」。
 
 ## Windows 自动更新
 
@@ -84,7 +90,9 @@ Codex 同时返回两项额度时，所有形状都会自动显示 5 小时和�
 
 ### 到期前自动用卡
 
-右键悬浮窗或托盘图标，打开 **用量与提醒 → 临期自动用卡**，勾选开启，填写提前分钟数并保存。也可以点击悬停面板中的「重置卡」。新账号默认关闭，提前时间默认 10 分钟，可填 1 至 1440。打开设置可预览下一次计划时间。
+点击悬停面板中的「重置卡」，或右键选择 **用量与提醒 → 临期自动用卡**。设置会在悬浮球旁展开。打开开关，拖动滑块预览下次计划用卡时间，点击「保存」生效。点面板外或按 Esc 可放弃改动。新账号默认关闭，默认提前 10 分钟。
+
+滑块范围为 1 分钟至 12 小时。前四分之一对应前 1 小时，按分钟调节，之后每格 5 分钟。选中滑块后可用左右方向键逐分钟微调。旧版已保存的超过 12 小时的设置会保留到下次保存。
 
 ![自动用卡前的桌面提醒，可点击「跳过本次」。时间为模拟数据](docs/auto-reset-notice.png)
 
@@ -193,7 +201,7 @@ makensis /INPUTCHARSET UTF8 setup.nsi
 维护者在同一个 Windows 签名账号下同步更新 `Cargo.toml`、`Cargo.lock` 和 `setup.nsi` 中的版本。按上面步骤构建后，用 PowerShell 生成更新清单并核验安装包。
 
 ```powershell
-$version = '1.5.1'
+$version = '1.5.2'
 $out = Join-Path $PWD "target\publish-$version"
 New-Item -ItemType Directory -Path $out -Force | Out-Null
 Copy-Item -LiteralPath ".\QuotaEdge-$version-x64-Setup.exe" -Destination $out -Force
@@ -202,4 +210,6 @@ $env:QUOTA_TEST_PACKAGE = $out
 cargo test --locked --release --offline update::tests::signed_package -- --nocapture
 ```
 
-将安装包、`QuotaEdge-update.json` 和 `SHA256SUMS.txt` 一起上传到对应的 `vX.Y.Z` 正式 Release 并设为 Latest。请保留 Windows 用户密钥存储中的 `QuotaEdge.Windows.Update.v1`，仅公钥 `src/update-public.hex` 随源码分发。更换签名密钥前需要先通过旧密钥发布支持新公钥的过渡版本。
+推送 `vX.Y.Z` 标签后，GitHub Actions 会创建发布草稿。请等工作流结束，确认草稿中的安装包与签名时使用的文件完全一致。若两者不同，请用通过测试的本地安装包替换草稿中的安装包。上传配套的 `QuotaEdge-update.json` 和 `SHA256SUMS.txt`，核对摘要后再公开并设为 Latest。
+
+请保留 Windows 用户密钥存储中的 `QuotaEdge.Windows.Update.v1`，仅公钥 `src/update-public.hex` 随源码分发。更换签名密钥前需要先通过旧密钥发布支持新公钥的过渡版本。

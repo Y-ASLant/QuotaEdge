@@ -1004,6 +1004,9 @@ fn main() {
         refresh(h);
         let mut m = zeroed();
         while GetMessageW(&mut m, null_mut(), 0, 0) > 0 {
+            if redeem::panel_key(&m) {
+                continue;
+            }
             TranslateMessage(&m);
             DispatchMessageW(&m);
         }
