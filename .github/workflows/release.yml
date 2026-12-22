@@ -110,6 +110,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Quota Edge ${{ github.ref_name }}
+          draft: true
           body_path: release-notes.md
           files: |
             release/QuotaEdge-${{ steps.version.outputs.version }}-x64-Setup.exe
