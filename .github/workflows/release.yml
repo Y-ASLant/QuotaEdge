@@ -18,6 +18,8 @@ jobs:
     steps:
       - name: Check out source
         uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
 
       - name: Install Rust 1.88
         uses: dtolnay/rust-toolchain@stable
@@ -42,6 +44,40 @@ jobs:
           }
           "RELEASE_VERSION=$version" >> $env:GITHUB_ENV
           "version=$version" >> $env:GITHUB_OUTPUT
+
+      - name: Generate release summary
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ github.ref_name }}
+          REPOSITORY: ${{ github.repository }}
+        run: |
+          $notes = gh api --method POST "repos/$env:REPOSITORY/releases/generate-notes" `
+            -f tag_name="$env:RELEASE_TAG" | ConvertFrom-Json
+          $body = [string]$notes.body
+          if ($body -match '(?m)^\* .+') {
+            Set-Content -LiteralPath release-notes.md -Value $body -Encoding utf8
+            exit 0
+          }
+
+          $previous = git tag --sort=-version:refname |
+            Where-Object { $_ -ne $env:RELEASE_TAG } |
+            Select-Object -First 1
+          if ($previous) {
+            $changes = @(git log "$previous..$env:RELEASE_TAG" --no-merges --pretty=format:'- %s (`%h`)')
+          } else {
+            $changes = @(git log $env:RELEASE_TAG -n 20 --no-merges --pretty=format:'- %s (`%h`)')
+          }
+          if (-not $changes) {
+            $changes = @('- Release artifacts built automatically from this tag.')
+          }
+          @(
+            '## 变更摘要'
+            ''
+            $changes
+            ''
+            $body
+          ) | Set-Content -LiteralPath release-notes.md -Encoding utf8
 
       - name: Build executable
         run: cargo build --locked --release
@@ -74,7 +110,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           name: Quota Edge ${{ github.ref_name }}
-          generate_release_notes: true
+          body_path: release-notes.md
           files: |
             release/QuotaEdge-${{ steps.version.outputs.version }}-x64-Setup.exe
             release/SHA256SUMS.txt
